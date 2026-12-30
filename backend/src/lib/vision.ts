@@ -1,7 +1,7 @@
 import { ImageAnnotatorClient } from '@google-cloud/vision'
+import sharp from 'sharp'
 import { z } from 'zod'
 import { HttpError } from './HttpError.ts'
-import { logPhotoStep } from './photoDiagnostics.ts'
 
 /** From least to most likely. */
 export const LIKELIHOODS = [
@@ -23,8 +23,65 @@ const ratingsSchema = z.object({
 /** How likely a photo shows each kind of content. */
 export type PhotoRatings = z.infer<typeof ratingsSchema>
 
-/** Rejects unless the photo has really been rated. */
-export type RatePhoto = (photo: Buffer) => Promise<PhotoRatings>
+const share = z.number().min(0).max(1)
+const boxSchema = z.object({
+  vertices: z.array(z.object({ x: z.number(), y: z.number() })).min(3),
+})
+type Box = z.infer<typeof boxSchema>
+
+/**
+ * An empty list of faces is an answer: there is none. Anything that is missing
+ * or malformed is not. Google cannot say "not checked" in a list, but every
+ * checked photo has labels.
+ */
+const responseSchema = z
+  .object({
+    safeSearchAnnotation: ratingsSchema,
+    faceAnnotations: z.array(
+      z.object({ detectionConfidence: share, fdBoundingPoly: boxSchema }),
+    ),
+    labelAnnotations: z
+      .array(z.object({ description: z.string().min(1), score: share }))
+      .min(1),
+    // Repeats the text of fullTextAnnotation, so its words are not counted.
+    textAnnotations: z.array(z.unknown()),
+    /** Null if there is no text. */
+    fullTextAnnotation: z
+      .object({
+        pages: z.array(
+          z.object({
+            blocks: z.array(
+              z.object({
+                paragraphs: z.array(
+                  z.object({
+                    words: z.array(z.object({ boundingBox: boxSchema })),
+                  }),
+                ),
+              }),
+            ),
+          }),
+        ),
+      })
+      .nullable(),
+  })
+  .refine(
+    ({ textAnnotations, fullTextAnnotation }) =>
+      fullTextAnnotation !== null || textAnnotations.length === 0,
+    { path: ['fullTextAnnotation'] },
+  )
+
+/** What a photo shows. Areas are shares of the photo, from 0 to 1. */
+export interface PhotoAnalysis {
+  ratings: PhotoRatings
+  faces: { confidence: number; area: number }[]
+  labels: { name: string; score: number }[]
+  text: { words: number; area: number }
+}
+
+/** Rejects unless the photo has really been checked. */
+export type RatePhoto = (photo: Buffer) => Promise<PhotoAnalysis>
+
+const MAX_RESULTS = 20
 
 // Includes retries. The SDK would try for ten minutes.
 const TIMEOUT_MS = 8000
@@ -41,9 +98,53 @@ function toModerationError(error: unknown): HttpError {
   )
 }
 
+function analyzeResponse(
+  response: unknown,
+  photo: { width: number; height: number },
+): PhotoAnalysis {
+  const result = responseSchema.safeParse(response)
+  if (!result.success) {
+    // Names only: the values describe the photo.
+    const fields = result.error.issues.map(({ path }) => path.join('.'))
+    throw new Error(`Missing or invalid: ${fields.join(', ') || 'response'}`)
+  }
+
+  const getArea = ({ vertices }: Box) => {
+    // Google also places boxes partly outside the photo.
+    const getLength = (values: number[], max: number) => {
+      const inside = values.map((value) => Math.min(Math.max(value, 0), max))
+      return Math.max(...inside) - Math.min(...inside)
+    }
+    const width = getLength(vertices.map(({ x }) => x), photo.width)
+    const height = getLength(vertices.map(({ y }) => y), photo.height)
+    return (width * height) / (photo.width * photo.height)
+  }
+
+  const { data } = result
+  const words = (data.fullTextAnnotation?.pages ?? [])
+    .flatMap(({ blocks }) => blocks)
+    .flatMap(({ paragraphs }) => paragraphs)
+    .flatMap((paragraph) => paragraph.words)
+  return {
+    ratings: data.safeSearchAnnotation,
+    faces: data.faceAnnotations.map((face) => ({
+      confidence: face.detectionConfidence,
+      area: getArea(face.fdBoundingPoly),
+    })),
+    labels: data.labelAnnotations.map(({ description, score }) => ({
+      name: description,
+      score,
+    })),
+    text: {
+      words: words.length,
+      area: words.reduce((sum, word) => sum + getArea(word.boundingBox), 0),
+    },
+  }
+}
+
 /**
- * Rates photos with Google Cloud Vision SafeSearch. The SDK finds credentials
- * the same way as Firebase does.
+ * Checks photos with Google Cloud Vision, in one request per photo. The SDK
+ * finds credentials the same way as Firebase does.
  */
 export function createPhotoRater(): RatePhoto {
   let sharedClient: ImageAnnotatorClient | undefined
@@ -64,33 +165,31 @@ export function createPhotoRater(): RatePhoto {
 
   return async (photo) => {
     try {
+      const { width, height } = await sharp(photo).metadata()
       const client = await getClient()
-      logPhotoStep('vision_client_ready')
       const [{ responses }] = await client.batchAnnotateImages(
         {
           requests: [
             {
               image: { content: photo },
-              features: [{ type: 'SAFE_SEARCH_DETECTION' }],
+              features: [
+                { type: 'SAFE_SEARCH_DETECTION' },
+                { type: 'FACE_DETECTION', maxResults: MAX_RESULTS },
+                { type: 'LABEL_DETECTION', maxResults: MAX_RESULTS },
+                { type: 'TEXT_DETECTION' },
+              ],
             },
           ],
         },
         { timeout: TIMEOUT_MS },
       )
       const result = responses?.[0]
-      logPhotoStep('vision_responded', {
-        hasError: Boolean(result?.error),
-        hasAnnotation: Boolean(result?.safeSearchAnnotation),
-      })
       // The SDK does not reject if only this photo has failed.
       if (result?.error) {
-        throw new Error(result.error.message ?? 'The photo was not rated')
+        throw new Error(result.error.message ?? 'The photo was not checked')
       }
-      const ratings = ratingsSchema.safeParse(result?.safeSearchAnnotation)
-      if (!ratings.success) throw new Error('The photo has no complete rating')
-      return ratings.data
+      return analyzeResponse(result, { width, height })
     } catch (error) {
-      logPhotoStep('vision_failed')
       throw toModerationError(error)
     }
   }

@@ -10,6 +10,7 @@ import { ProfileRequirementModel } from '../../src/models/ProfileRequirement.ts'
 import { UserProfileModel } from '../../src/models/UserProfile.ts'
 import { getProfileStatus } from '../../src/services/profile.ts'
 import { createMemoryStorage } from '../helpers/memoryStorage.ts'
+import { portrait } from '../helpers/photoAnalysis.ts'
 import { useTestDatabase } from '../helpers/testDatabase.ts'
 
 useTestDatabase()
@@ -17,11 +18,6 @@ useTestDatabase()
 const storage = createMemoryStorage()
 /** Stands in for Cloud Vision. */
 const ratePhoto = vi.fn<RatePhoto>()
-const harmless = {
-  adult: 'VERY_UNLIKELY',
-  racy: 'UNLIKELY',
-  violence: 'VERY_UNLIKELY',
-} as const
 let server: Server
 let photo: Buffer
 
@@ -45,7 +41,7 @@ afterAll(() => {
 beforeEach(() => {
   storage.files.clear()
   vi.restoreAllMocks()
-  ratePhoto.mockReset().mockResolvedValue(harmless)
+  ratePhoto.mockReset().mockResolvedValue(portrait)
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
@@ -135,6 +131,8 @@ it.each([
     'image/png',
     400,
   ],
+  ['a PDF', Buffer.from('%PDF-1.4'), 'application/pdf', 415],
+  ['a PDF named as a photo', Buffer.from('%PDF-1.4'), 'image/jpeg', 400],
   ['another type', Buffer.from('a'), 'image/svg+xml', 415],
   ['JSON', Buffer.from('{}'), 'application/json', 415],
   ['a file over 10 MB', Buffer.alloc(10 * 1024 * 1024 + 1), 'image/png', 413],
@@ -146,6 +144,16 @@ it.each([
   expect(await UserProfileModel.countDocuments()).toBe(0)
 })
 
+it.each(['gif', 'tiff', 'avif'] as const)(
+  'refuses %s named as a photo',
+  async (format) => {
+    const body = await createImage().toFormat(format).toBuffer()
+    const response = await send('POST', '/profile/photos', { body })
+    expect(response.status).toBe(400)
+    expect(ratePhoto).not.toHaveBeenCalled()
+  },
+)
+
 it('rates exactly the file it stores', async () => {
   const photoId = await upload()
   expect(ratePhoto).toHaveBeenCalledOnce()
@@ -156,9 +164,12 @@ it('refuses a forbidden photo with the reasons, keeping earlier ones', async () 
   const allowed = await upload()
   const save = vi.spyOn(storage, 'save')
   ratePhoto.mockResolvedValue({
-    adult: 'VERY_LIKELY',
-    racy: 'VERY_LIKELY',
-    violence: 'UNLIKELY',
+    ...portrait,
+    ratings: {
+      adult: 'VERY_LIKELY',
+      racy: 'VERY_LIKELY',
+      violence: 'UNLIKELY',
+    },
   })
   const response = await send('POST', '/profile/photos', { body: photo })
   expect(response.status).toBe(422)
@@ -173,8 +184,27 @@ it('refuses a forbidden photo with the reasons, keeping earlier ones', async () 
   expect(await getPhotos()).toEqual([allowed])
 })
 
+it('neither accepts nor stores a photo it cannot decide on', async () => {
+  const save = vi.spyOn(storage, 'save')
+  ratePhoto.mockResolvedValue({
+    ...portrait,
+    faces: [{ confidence: 0.9, area: 0.001 }],
+  })
+  const response = await send('POST', '/profile/photos', { body: photo })
+  expect(response.status).toBe(422)
+  expect(await response.json()).toEqual({
+    error: {
+      code: 'photo_review_required',
+      message: expect.any(String),
+      reasons: ['unclear_face'],
+    },
+  })
+  expect(save).not.toHaveBeenCalled()
+  expect(await UserProfileModel.countDocuments()).toBe(0)
+})
+
 it('counts a refused photo as missing', async () => {
-  ratePhoto.mockResolvedValue({ ...harmless, violence: 'LIKELY' })
+  ratePhoto.mockResolvedValue({ ...portrait, faces: [] })
   await send('POST', '/profile/photos', { body: photo })
   const { missingRequiredFields } = await getProfileStatus('asha')
   expect(missingRequiredFields).toContain('photos')

@@ -32,6 +32,7 @@ export function ChatPage() {
   const picker =
     requestedInput && !isOptionsRequest(requestedInput) ? requestedInput : null
   const [selectedLabels, setSelectedLabels] = useState<string[]>([])
+  const [isPickerSaving, setIsPickerSaving] = useState(false)
   const navigate = useNavigate()
   const { state: profileState, refresh } = useProfileStatus()
   const { containerRef, contentRef, onScroll, scrollToBottom } =
@@ -48,15 +49,22 @@ export function ChatPage() {
 
   // Typing adds to the selected options, which would be lost otherwise.
   const handleTyped = (text: string): boolean =>
-    text.trim() !== '' && handleSend([...selectedLabels, text].join(', '))
+    text.trim() !== '' &&
+    !isPickerSaving &&
+    handleSend([...selectedLabels, text].join(', '))
 
   // The tapped button disappears, so keep keyboard focus in the conversation.
   const focusLog = () => containerRef.current?.focus({ preventScroll: true })
 
-  // The text input is off while a picker is open, which would drop its focus
-  // and leave the keyboard of a phone open.
+  // Closes the keyboard of a phone, which would cover the picker, unless the
+  // user is already writing something.
   useEffect(() => {
-    if (picker) containerRef.current?.focus({ preventScroll: true })
+    const focused = document.activeElement
+    const isWriting =
+      focused instanceof HTMLTextAreaElement && focused.value !== ''
+    if (picker && !isWriting) {
+      containerRef.current?.focus({ preventScroll: true })
+    }
   }, [picker, containerRef])
 
   // Priya's tools may have changed the profile.
@@ -151,6 +159,7 @@ export function ChatPage() {
                 key={messages.at(-1)?.id}
                 request={picker}
                 onAnswer={sendAnswer}
+                onSavingChange={setIsPickerSaving}
               />
             )}
 
@@ -222,8 +231,7 @@ export function ChatPage() {
             )}
             <MessageComposer
               label="Message Priya"
-              busy={isReplying}
-              disabledReason={picker ? 'Answer above to continue' : undefined}
+              busy={isReplying || isPickerSaving}
               onSend={handleTyped}
             />
           </div>

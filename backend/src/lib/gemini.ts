@@ -1,6 +1,8 @@
-import { createGoogle } from '@ai-sdk/google'
+import { createGoogle, type GoogleEmbeddingModelOptions } from '@ai-sdk/google'
 import {
   APICallError,
+  embed,
+  embedMany,
   wrapLanguageModel,
   type LanguageModel,
   type LanguageModelMiddleware,
@@ -45,4 +47,49 @@ export function createGeminiModel({
     model: createGoogle({ apiKey })(model),
     middleware: failFastOnQuota,
   })
+}
+
+// Fixed rather than settings: other values make all stored embeddings useless.
+export const EMBEDDING_MODEL = 'gemini-embedding-001'
+export const EMBEDDING_DIMENSIONS = 768
+// Priya waits for this in the middle of a reply.
+const QUERY_TIMEOUT_MS = 5_000
+
+/** Turns text into vectors whose distance tells how related the texts are. */
+export interface Embedder {
+  embedDocuments: (texts: string[]) => Promise<number[][]>
+  embedQuery: (text: string) => Promise<number[]>
+}
+
+export function createGeminiEmbedder({
+  apiKey,
+}: Pick<GeminiConfig, 'apiKey'>): Embedder {
+  const model = createGoogle({ apiKey }).embedding(EMBEDDING_MODEL)
+  // Google embeds questions differently, so that they end up near their answers.
+  const optionsFor = (
+    taskType: 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY',
+  ): { google: GoogleEmbeddingModelOptions } => ({
+    google: { taskType, outputDimensionality: EMBEDDING_DIMENSIONS },
+  })
+
+  return {
+    embedDocuments: async (texts) => {
+      const { embeddings } = await embedMany({
+        model,
+        values: texts,
+        providerOptions: optionsFor('RETRIEVAL_DOCUMENT'),
+      })
+      return embeddings
+    },
+    embedQuery: async (text) => {
+      const { embedding } = await embed({
+        model,
+        value: text,
+        providerOptions: optionsFor('RETRIEVAL_QUERY'),
+        maxRetries: 1,
+        abortSignal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
+      })
+      return embedding
+    },
+  }
 }

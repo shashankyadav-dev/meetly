@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import type { PickerRequest } from '../../api/chat'
 import { useSaveAnswer } from '../../hooks/useSaveAnswer'
 import { DateOfBirthStep, LocationStep, PhotosStep } from './PickerSteps'
@@ -6,11 +7,22 @@ interface RequestedPickerProps {
   request: PickerRequest
   /** Receives what the user would say, once the answer is saved. */
   onAnswer: (text: string) => void
+  /** Closing the picker while it saves would cancel the request. */
+  onSavingChange: (isSaving: boolean) => void
 }
 
 /** The picker Priya has asked for. Saves the answer to the profile. */
-export function RequestedPicker({ request, onAnswer }: RequestedPickerProps) {
+export function RequestedPicker({
+  request,
+  onAnswer,
+  onSavingChange,
+}: RequestedPickerProps) {
   const { isSaving, error, saveAnswer, savePhotos } = useSaveAnswer()
+
+  useEffect(() => {
+    onSavingChange(isSaving)
+    return () => onSavingChange(false)
+  }, [isSaving, onSavingChange])
 
   const answer = async (value: unknown, text: string) => {
     if (await saveAnswer(request.field, value)) onAnswer(text)
@@ -32,7 +44,13 @@ export function RequestedPicker({ request, onAnswer }: RequestedPickerProps) {
         />
       )
     case 'location_picker':
-      return <LocationStep {...shared} onAnswer={answer} />
+      return (
+        <LocationStep
+          {...shared}
+          initialQuery={request.place}
+          onAnswer={answer}
+        />
+      )
     case 'photo_upload':
       return (
         <PhotosStep

@@ -20,6 +20,7 @@ import {
   containsWords,
   createProfileTools,
 } from '../../src/services/profileTools.ts'
+import type { FindPlaces } from '../../src/lib/places.ts'
 import { requiredAnswers, saveRequiredAnswers } from '../helpers/profileAnswers.ts'
 import { createMemoryStorage } from '../helpers/memoryStorage.ts'
 import { useTestDatabase } from '../helpers/testDatabase.ts'
@@ -72,7 +73,11 @@ async function talk(
   /** Null when the user has just opened the chat. */
   latest: string | null,
   steps: Step[],
-  { userId = 'user-1', lastReply = '' } = {},
+  {
+    userId = 'user-1',
+    lastReply = '',
+    findPlaces,
+  }: { userId?: string; lastReply?: string; findPlaces?: FindPlaces } = {},
 ) {
   const model = createModel(steps)
   const messages: ConversationMessage[] = [
@@ -81,7 +86,7 @@ async function talk(
   ]
   const reply = await createReplyGenerator({
     model,
-    createTools: createProfileTools,
+    createTools: (context) => createProfileTools(context, findPlaces),
   })(userId, messages)
   // Each prompt repeats the earlier results. The picker check has none.
   const toolResults = (
@@ -93,6 +98,16 @@ async function talk(
     .map((part) => ('output' in part ? part.output : part))
   return { reply, model, toolResults: JSON.stringify(toolResults) }
 }
+
+/** Allowed without a previous message, unlike a follow-up. */
+const PAUSE: Call = [
+  'pause_onboarding',
+  { reason: 'need_to_ask_back', quote: '', nextField: '' },
+]
+const answerAndReturn = (nextField: string): Call => [
+  'pause_onboarding',
+  { reason: 'new_question', quote: '', nextField },
+]
 
 const save = (
   ...answers: [field: string, value: unknown, quote: string][]
@@ -120,6 +135,166 @@ it('saves one answer', async () => {
   })
   expect(toolResults).toContain('"saved":["firstName"]')
   expect(await getAnswers()).toEqual({ firstName: 'Asha' })
+})
+
+it.each(['done', 'Ok!', 'not now'])(
+  'does not take "%s" for a name',
+  async (latest) => {
+    const { toolResults } = await talk(
+      latest,
+      [[save(['firstName', latest, latest])], 'What should I call you?'],
+      { lastReply: "What's your first name?" },
+    )
+    expect(toolResults).toContain('does not answer this')
+    expect(await getAnswers()).toEqual({})
+  },
+)
+
+it('saves a typed date that the latest message completes', async () => {
+  const { reply, model } = await talk(
+    '2001',
+    [
+      [save(['dateOfBirth', '2001-09-22', '2001'])],
+      'Thanks! How do you identify?',
+      [['show_options', { field: 'gender' }]],
+    ],
+    { lastReply: '22 September, and which year?' },
+  )
+  expect(await getAnswers()).toEqual({ dateOfBirth: '2001-09-22' })
+  expect(reply.picker).toMatchObject({ field: 'gender' })
+  const [instructions] = model.doGenerateCalls[0]?.prompt ?? []
+  expect(JSON.stringify(instructions)).toContain('An answer can come in parts')
+})
+
+it.each([
+  ['03/04/2001', '2001-04-03', {}],
+  ['22/09/2001', '2001-09-22', { dateOfBirth: '2001-09-22' }],
+  ['04.04.2001', '2001-04-04', { dateOfBirth: '2001-04-04' }],
+  ['2001-04-03', '2001-04-03', { dateOfBirth: '2001-04-03' }],
+])('saves %s only if day and month are clear', async (latest, value, saved) => {
+  await talk(latest, [[save(['dateOfBirth', value, latest])], 'Okay.'])
+  expect(await getAnswers()).toEqual(saved)
+})
+
+it.each([
+  ['3rd sep', '2001-09-03', 'year'],
+  ['September 2001', '2001-09-01', 'day'],
+])('does not save a guess for what "%s" leaves out', async (latest, value, part) => {
+  const { reply, toolResults } = await talk(latest, [
+    [save(['dateOfBirth', value, latest])],
+    `Which ${part}?`,
+    [['show_picker', { field: 'dateOfBirth' }]],
+  ])
+  expect(toolResults).toContain(`has not told the ${part}`)
+  expect(await getAnswers()).toEqual({})
+  expect(reply.picker).toMatchObject({ field: 'dateOfBirth' })
+})
+
+it('saves a date whose parts are confirmed or already known', async () => {
+  await talk("3rd sep '01", [[save(['dateOfBirth', '2001-09-03', '01'])], 'Is that 2001?'])
+  expect(await getAnswers()).toEqual({})
+  await talk('yes', [[save(['dateOfBirth', '2001-09-03', 'yes'])], 'Saved.'], {
+    lastReply: 'Is that 3 September 2001?',
+  })
+  expect(await getAnswers()).toEqual({ dateOfBirth: '2001-09-03' })
+
+  await talk('The year is 1999', [
+    [save(['dateOfBirth', '1999-09-03', '1999'])],
+    'Corrected.',
+  ])
+  expect(await getAnswers()).toEqual({ dateOfBirth: '1999-09-03' })
+})
+
+const STOPPED =
+  'You must be at least 18 to use Meetly, so I can’t go on with your profile. If that was a typo, tell me your full date of birth, for example 22 June 2000.'
+
+it('names a year that is too recent, and stops', async () => {
+  await updateProfile('user-1', { dateOfBirth: '2000-06-22' })
+  const { reply, model } = await talk('my name is Asha, born 2022', [
+    [
+      save(['firstName', 'Asha', 'Asha'], ['dateOfBirth', '2022-06-22', '2022']),
+      ['show_options', { field: 'gender' }],
+    ],
+    'Which gender best describes you?',
+  ])
+  expect(reply).toEqual({
+    text: `The year 2022 isn’t allowed. ${STOPPED}`,
+    picker: null,
+    bio: null,
+  })
+  expect(model.doGenerateCalls).toHaveLength(1)
+  expect(await getAnswers()).toEqual({ dateOfBirth: '2000-06-22' })
+})
+
+it('stops for a year alone, and for a birthday that is still to come', async () => {
+  const onlyYear = await talk('2022', [[save(['dateOfBirth', '2022-01-01', '2022'])]])
+  expect(onlyYear.reply.text).toContain('The year 2022 isn’t allowed')
+
+  const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000)
+  tomorrow.setUTCFullYear(tomorrow.getUTCFullYear() - 18)
+  const date = tomorrow.toISOString().slice(0, 10)
+  const almost = await talk(date, [[save(['dateOfBirth', date, date])]])
+  expect(almost.reply.text).toMatch(/isn’t allowed. You must be at least 18/)
+  expect(await getAnswers()).toEqual({})
+})
+
+it.each([
+  ['2023', `The year 2023 isn’t allowed. ${STOPPED}`],
+  ["I'm 15", STOPPED],
+])('uses the same words when the model stops by itself, after "%s"', async (latest, text) => {
+  const { reply, model } = await talk(latest, [
+    'You must be at least 18, so I can’t go on with your profile.',
+  ])
+  expect(reply).toEqual({ text, picker: null, bio: null })
+  expect(model.doGenerateCalls).toHaveLength(1)
+})
+
+it('stays stopped whatever else the user says, and saves nothing', async () => {
+  const { reply, model } = await talk(
+    "ok, I'm Asha",
+    [[save(['firstName', 'Asha', "I'm Asha"])], 'Which gender?'],
+    { lastReply: `The year 2022 isn’t allowed. ${STOPPED}` },
+  )
+  expect(reply).toEqual({ text: STOPPED, picker: null, bio: null })
+  expect(model.doGenerateCalls[0]?.tools?.map(({ name }) => name)).toEqual([
+    'update_profile',
+  ])
+  expect(await getAnswers()).toEqual({})
+})
+
+it('goes on once the user gives a valid date', async () => {
+  const { reply } = await talk(
+    'sorry, 22 June 2000',
+    [
+      [save(['dateOfBirth', '2000-06-22', '22 June 2000'])],
+      [['show_options', { field: 'gender' }]],
+      'Thanks! Which gender best describes you?',
+    ],
+    { lastReply: STOPPED },
+  )
+  expect(reply.picker).toMatchObject({ field: 'gender' })
+  expect(await getAnswers()).toEqual({ dateOfBirth: '2000-06-22' })
+
+  // Already saved, so Priya may see nothing to save.
+  const confirmed = await talk('it is 22 June 2000', ['Thanks!'], {
+    lastReply: STOPPED,
+  })
+  expect(confirmed.reply.text).toBe('Thanks!')
+})
+
+it('replaces a wrongly saved name, and accepts an unusual one', async () => {
+  await updateProfile('user-1', { firstName: 'done' })
+  await talk("That's wrong, I'm Asha", [
+    [save(['firstName', 'Asha', "I'm Asha"])],
+    'Sorry, Asha!',
+  ])
+  expect(await getAnswers()).toEqual({ firstName: 'Asha' })
+
+  await talk('My name is Done', [
+    [save(['firstName', 'Done', 'My name is Done'])],
+    'Hi Done!',
+  ])
+  expect(await getAnswers()).toEqual({ firstName: 'Done' })
 })
 
 it('saves several answers from one message, single choices as lists', async () => {
@@ -211,14 +386,298 @@ it('reports missing requirements from the database, without the location’s pos
   expect(sent).not.toContain('19.08')
 })
 
-it('answers an unrelated question without touching the profile', async () => {
-  const { reply } = await talk('What is the capital of Australia?', [
-    'Canberra. So, what is your name?',
+it('answers an unrelated question and returns to the profile in one reply', async () => {
+  const text = 'Canberra. Speaking of places, when were you born?'
+  const { reply, model, toolResults } = await talk(
+    'What is the capital of Australia?',
+    [[answerAndReturn('dateOfBirth')], text],
+  )
+  expect(reply).toMatchObject({ text, picker: { field: 'dateOfBirth' } })
+  expect(toolResults).toContain('starts with the complete answer')
+  expect(toolResults).toContain('question for this detail: Date of birth')
+  // Answers in the same message can still be saved, but nothing else happens.
+  expect(model.doGenerateCalls[1]?.tools?.map(({ name }) => name)).toEqual([
+    'update_profile',
+  ])
+  expect(await UserProfileModel.countDocuments()).toBe(0)
+})
+
+it('returns to a detail without a picker in words', async () => {
+  const { reply, toolResults } = await talk('What is the capital of Australia?', [
+    [answerAndReturn('firstName')],
+    'Canberra. What is your name?',
     [['no_picker', {}]],
   ])
-  expect(reply.text).toContain('Canberra')
+  expect(toolResults).toContain('question for this detail: First name')
   expect(reply.picker).toBeNull()
+})
+
+it('returns to a detail that is really missing, whatever the model names', async () => {
+  await updateProfile('user-1', { firstName: 'Asha' })
+  for (const field of ['firstName', 'invented', '']) {
+    const { reply } = await talk('What is the capital of Australia?', [
+      [answerAndReturn(field)],
+      'Canberra. When were you born?',
+    ])
+    expect(reply.picker).toMatchObject({ field: 'dateOfBirth' })
+  }
+})
+
+it('returns to a waiting bio when only that is left', async () => {
+  await saveRequiredAnswers('user-1')
+  await suggestBio('user-1', BIO)
+  const { reply, toolResults } = await talk('What is the capital of Australia?', [
+    [answerAndReturn('bio')],
+    `Canberra. And your bio, shall we use it? ${BIO}`,
+  ])
+  expect(toolResults).toContain('the waiting suggestion')
+  expect(reply.bio).toEqual({ text: BIO, maxLength: 500 })
+})
+
+it('saves an answer after returning, and drops a picker it makes needless', async () => {
+  const { reply } = await talk("I'm a woman. What is the capital of Australia?", [
+    [answerAndReturn('gender')],
+    [save(['gender', 'woman', "I'm a woman"])],
+    [['show_picker', { field: 'dateOfBirth' }]],
+    'Canberra. When were you born?',
+  ])
+  expect(await getAnswers()).toEqual({ gender: 'woman' })
+  expect(reply.picker).toMatchObject({ field: 'dateOfBirth' })
+})
+
+it('returns to the profile after each of several unrelated questions', async () => {
+  const first = await talk('What is the capital of Australia?', [
+    [answerAndReturn('dateOfBirth')],
+    'Canberra. When were you born?',
+  ])
+  expect(first.reply.picker).toMatchObject({ field: 'dateOfBirth' })
+
+  // Answered in between, so the next reply has to go on from there.
+  await updateProfile('user-1', { dateOfBirth: '1996-04-12' })
+  const second = await talk(
+    'And who painted the Mona Lisa?',
+    [
+      [answerAndReturn('gender')],
+      'Leonardo da Vinci. How do you identify?',
+    ],
+    { lastReply: first.reply.text },
+  )
+  expect(second.reply.picker).toMatchObject({ field: 'gender' })
+  const [instructions] = second.model.doGenerateCalls[0]?.prompt ?? []
+  expect(JSON.stringify(instructions)).toContain('1996-04-12')
+  expect(await getAnswers()).toEqual({ dateOfBirth: '1996-04-12' })
+})
+
+it('keeps the layout of a programming example, and adds the picker', async () => {
+  const text =
+    'boolean isPrime(int n) {\n  for (int i = 2; i * i <= n; i++)\n    if (n % i == 0) return false;\n  return n > 1;\n}\n\nWe can explore more Java later. When were you born?'
+  const { reply } = await talk('Show me a prime number program in Java', [
+    text,
+    [['show_picker', { field: 'dateOfBirth' }]],
+  ])
+  expect(reply).toMatchObject({ text, picker: { field: 'dateOfBirth' } })
+})
+
+it('does not take a new topic for a follow-up', async () => {
+  const { reply, toolResults } = await talk(
+    'I want to learn Java',
+    [
+      [
+        [
+          'pause_onboarding',
+          { reason: 'asks_for_more', quote: 'Java', nextField: '' },
+        ],
+      ],
+      'Start with variables and loops. What is your name?',
+      [['no_picker', {}]],
+    ],
+    { lastReply: 'Glide first, then pedal.' },
+  )
+  expect(toolResults).toContain('"paused":false')
+  expect(toolResults).toContain('question for this detail: First name')
+  expect(reply.picker).toBeNull()
+})
+
+it.each([
+  ['accepts_offer', ''],
+  // The offer itself is no reason to stay, even if the model takes it for one.
+  ['asks_for_more', 'explain variables next'],
+])('gives what it offered and then returns, with %s', async (reason, quote) => {
+  const { reply, toolResults } = await talk(
+    'yes',
+    [
+      [['pause_onboarding', { reason, quote, nextField: 'dateOfBirth' }]],
+      'A variable stores a value: int age = 25; When were you born?',
+    ],
+    {
+      lastReply:
+        'Save this in Main.java and run it. Would you like me to explain variables next?',
+    },
+  )
+  expect(toolResults).toContain('or with what you offered')
+  expect(reply.picker).toMatchObject({ field: 'dateOfBirth' })
+})
+
+it('stays with a topic that the question for the profile also mentions', async () => {
+  const { reply } = await talk(
+    'Tell me more about Canberra',
+    [
+      [
+        [
+          'pause_onboarding',
+          { reason: 'asks_for_more', quote: 'Canberra', nextField: '' },
+        ],
+      ],
+      'It was planned as the capital in 1913.',
+    ],
+    { lastReply: 'It is Canberra. Canberra aside, when were you born?' },
+  )
+  expect(reply.picker).toBeNull()
+})
+
+it('may pause to ask something back', async () => {
+  const { reply } = await talk('Help me with my program', [
+    [PAUSE],
+    'Which language is it in?',
+  ])
+  expect(reply.picker).toBeNull()
+})
+
+it('stays with the topic when the user asks for more', async () => {
+  const { reply, model } = await talk(
+    'Tell me more about Canberra',
+    [
+      [['pause_onboarding', { reason: 'asks_for_more', quote: 'Canberra', nextField: '' }]],
+      'It was planned as the capital in 1913.',
+    ],
+    { lastReply: 'Canberra. When were you born?' },
+  )
+  expect(reply).toEqual({
+    text: 'It was planned as the capital in 1913.',
+    picker: null,
+    bio: null,
+  })
+  // No picker check, which could take the question for one about the profile.
+  expect(model.doGenerateCalls).toHaveLength(2)
   expect(await UserProfileModel.countDocuments()).toBe(0)
+})
+
+it.each([
+  ['before', ['pause_onboarding', 'show_picker']],
+  ['after', ['show_picker', 'pause_onboarding']],
+])('shows no picker when onboarding is paused %s it', async (_order, names) => {
+  const { reply } = await talk('What is the capital of Australia?', [
+    names.map((name) => [
+      name,
+      {
+        field: 'dateOfBirth',
+        reason: 'need_to_ask_back',
+        quote: '',
+        nextField: '',
+      },
+    ]),
+    'Canberra.',
+  ])
+  expect(reply.picker).toBeNull()
+})
+
+it('asks for nothing in later steps of a paused reply', async () => {
+  await saveRequiredAnswers('user-1')
+  const { reply, toolResults } = await talk('What is the capital of Australia?', [
+    [PAUSE],
+    [
+      ['show_options', { field: 'interests' }],
+      ['suggest_bio', { text: BIO }],
+    ],
+    'Canberra.',
+  ])
+  expect(toolResults.match(/Not now: this reply stays/g)).toHaveLength(2)
+  expect(reply).toEqual({ text: 'Canberra.', picker: null, bio: null })
+  expect((await getProfileStatus('user-1')).bio.status).toBe('missing')
+})
+
+it('saves an answer given with an unrelated question before it returns', async () => {
+  const { reply } = await talk("I'm Asha. What is the capital of Australia?", [
+    [
+      save(['firstName', 'Asha', "I'm Asha"], ['gender', 'robot', 'Asha']),
+      ['show_picker', { field: 'dateOfBirth' }],
+    ],
+    'Hi Asha! It is Canberra. When were you born?',
+  ])
+  expect(reply.picker).toMatchObject({ field: 'dateOfBirth' })
+  // Validated as always, whatever else the message is about.
+  expect(await getAnswers()).toEqual({ firstName: 'Asha' })
+})
+
+it('tells the model not to make up facts about Meetly', async () => {
+  const { model, toolResults } = await talk('What does Meetly cost?', [
+    [PAUSE],
+    'I do not know.',
+  ])
+  const [instructions] = model.doGenerateCalls[0]?.prompt ?? []
+  expect(JSON.stringify(instructions)).toContain(
+    'Answer questions about Meetly only from what that search returned',
+  )
+  expect(toolResults).toContain('make nothing up')
+})
+
+it('still saves answers while onboarding is paused', async () => {
+  const { reply } = await talk("I'm Asha. What is the capital of Australia?", [
+    [PAUSE],
+    [save(['firstName', 'Asha', "I'm Asha"])],
+    'Nice to meet you, Asha. It is Canberra.',
+  ])
+  expect(reply.picker).toBeNull()
+  expect(await getAnswers()).toEqual({ firstName: 'Asha' })
+})
+
+it.each(['Thanks!', "That's enough", 'Continue with my profile'])(
+  'resumes after another topic with what is missing by then: %s',
+  async (closing) => {
+    const before = await getProfileStatus('user-1')
+    await talk('What is the capital of Australia?', [
+      [PAUSE],
+      'Canberra.',
+    ])
+    expect(await getProfileStatus('user-1')).toEqual(before)
+
+    // Saved by a picker in the meantime, without Priya.
+    await updateProfile('user-1', { dateOfBirth: '1996-04-12' })
+    const { reply, model } = await talk(
+      closing,
+      [[['show_options', { field: 'gender' }]], 'How do you identify?'],
+      { lastReply: 'Canberra.' },
+    )
+    expect(reply.picker).toMatchObject({ field: 'gender' })
+    const [instructions] = model.doGenerateCalls[0]?.prompt ?? []
+    expect(JSON.stringify(instructions)).toContain('1996-04-12')
+  },
+)
+
+it('keeps a waiting bio through another topic, and shows it again', async () => {
+  await saveRequiredAnswers('user-1')
+  await suggestBio('user-1', BIO)
+  const paused = await talk(
+    'What is the capital of Australia?',
+    [[PAUSE], 'Canberra.'],
+    { lastReply: BIO },
+  )
+  expect(paused.reply.bio).toBeNull()
+
+  const resumed = await talk('Thanks!', [`Back to your bio: ${BIO}`], {
+    lastReply: 'Canberra.',
+  })
+  expect(resumed.reply.bio).toEqual({ text: BIO, maxLength: 500 })
+})
+
+it('does not pause before the user has said anything', async () => {
+  const { reply, toolResults } = await talk(null, [
+    [PAUSE],
+    [['show_picker', { field: 'dateOfBirth' }]],
+    'Hi, I am Priya. When were you born?',
+  ])
+  expect(toolResults).toContain('has not said anything yet')
+  expect(reply.picker).toMatchObject({ field: 'dateOfBirth' })
 })
 
 it('tells the model about a failure without details, and saves nothing', async () => {
@@ -266,7 +725,7 @@ it('works through several steps, and always ends with a message', async () => {
   const offeredTools = model.doGenerateCalls.slice(0, 6).map(
     ({ tools }) => tools?.length ?? 0,
   )
-  expect(offeredTools).toEqual([7, 7, 7, 7, 7, 0])
+  expect(offeredTools).toEqual([8, 8, 8, 8, 8, 0])
   expect(await getAnswers()).toEqual({ firstName: 'Asha' })
 })
 
@@ -286,12 +745,12 @@ it('shows a picker and then waits for the user', async () => {
 })
 
 it('adds the picker when the model asks without showing it', async () => {
-  const { reply, model } = await talk('What is the capital of Australia?', [
-    'Canberra. Now, when were you born?',
+  const { reply, model } = await talk('Okay, thanks', [
+    'Welcome! Now, when were you born?',
     [['show_picker', { field: 'dateOfBirth' }]],
   ])
   expect(reply).toMatchObject({
-    text: 'Canberra. Now, when were you born?',
+    text: 'Welcome! Now, when were you born?',
     picker: { field: 'dateOfBirth' },
   })
   expect(model.doGenerateCalls[1]?.toolChoice).toEqual({ type: 'required' })
@@ -371,6 +830,244 @@ it('keeps pickers and options apart', async () => {
     expect(reply.picker).toBeNull()
     expect(toolResults).toContain('does not work for')
   }
+})
+
+it.each<[string, Call[]]>([
+  ['show_picker', [['show_picker', { field: 'location', place: ' Bengaluru ' }]]],
+  [
+    'pause_onboarding',
+    [
+      [
+        'pause_onboarding',
+        {
+          reason: 'new_question',
+          quote: '',
+          nextField: 'location',
+          place: 'Bengaluru',
+        },
+      ],
+    ],
+  ],
+  [
+    'update_profile, before the picker',
+    [
+      save(['location', 'Bengaluru', 'banglore']),
+      ['show_picker', { field: 'location' }],
+    ],
+  ],
+  [
+    'update_profile, after the picker',
+    [
+      ['show_picker', { field: 'location' }],
+      save(['location', 'Bengaluru', 'banglore']),
+    ],
+  ],
+])('opens the location picker with the place the user named: %s', async (_case, calls) => {
+  const { reply } = await talk('i am based in banglore', [calls, 'Is this it?'])
+  expect(reply.picker).toMatchObject({ field: 'location', place: 'Bengaluru' })
+  // Only the picker saves it, with a position.
+  expect(await getAnswers()).toEqual({})
+})
+
+it.each<[string, Call[]]>([
+  [
+    'after',
+    [
+      save(['location', 'Mumbai', 'mumbai']),
+      ['show_options', { field: 'gender' }],
+    ],
+  ],
+  [
+    'before',
+    [
+      ['show_options', { field: 'gender' }],
+      save(['location', 'Mumbai', 'mumbai']),
+    ],
+  ],
+])('opens the location picker for a typed place, even if the model asks for something else %s it', async (_order, calls) => {
+  const { reply, toolResults } = await talk('mumbai', [
+    calls,
+    'Please confirm Mumbai.',
+  ])
+  expect(reply.picker).toMatchObject({ field: 'location', place: 'Mumbai' })
+  expect(toolResults).toContain('The location is NOT saved. Never write')
+})
+
+const city = (name: string, region: string, latitude: number, longitude: number) => ({
+  name,
+  region,
+  latitude,
+  longitude,
+  size: 'city' as const,
+})
+const BENGALURU = city('Bengaluru', 'Karnataka, India', 12.9767936, 77.590082)
+
+it('saves a typed location with its position, and goes on', async () => {
+  const findPlaces = vi.fn<FindPlaces>(async () => [BENGALURU])
+  const { reply, toolResults } = await talk(
+    'i am based in banglore',
+    [
+      [save(['location', 'Bangalore', 'banglore'])],
+      [['show_options', { field: 'gender' }]],
+      'Bengaluru, Karnataka, lovely! How do you identify?',
+    ],
+    { findPlaces },
+  )
+  expect(findPlaces).toHaveBeenCalledExactlyOnceWith('Bangalore')
+  expect(await getAnswers()).toEqual({
+    location: {
+      name: 'Bengaluru',
+      region: 'Karnataka, India',
+      latitude: 12.98,
+      longitude: 77.59,
+    },
+  })
+  expect(toolResults).toContain('saved as Bengaluru, Karnataka, India')
+  expect(toolResults).not.toMatch(/12\.9|77\.5/)
+  expect(reply.picker).toMatchObject({ field: 'gender' })
+})
+
+it('closes the picker of an unrelated question once the typed location is saved', async () => {
+  const { reply } = await talk(
+    'I live in Bangalore, any date ideas?',
+    [
+      [
+        [
+          'pause_onboarding',
+          {
+            reason: 'new_question',
+            quote: '',
+            nextField: 'location',
+            place: 'Bangalore',
+          },
+        ],
+      ],
+      [save(['location', 'Bangalore', 'Bangalore'])],
+      'Cubbon Park! And what is your name?',
+      [['no_picker', {}]],
+    ],
+    { findPlaces: async () => [BENGALURU] },
+  )
+  expect(reply.picker).toBeNull()
+  expect(await getAnswers()).toHaveProperty('location.name', 'Bengaluru')
+})
+
+it('asks which place is meant, and takes the answer as text', async () => {
+  const cities = [
+    city('Hyderabad', 'Telangana, India', 17.36, 78.47),
+    city('Hyderabad', 'Sindh, Pakistan', 25.38, 68.37),
+  ]
+  const findPlaces: FindPlaces = async (query) =>
+    query.includes('India') ? cities.slice(0, 1) : cities
+  const first = await talk(
+    'hyderabad',
+    [[save(['location', 'Hyderabad', 'hyderabad'])], 'Which one?'],
+    { findPlaces },
+  )
+  expect(first.toolResults).toContain(
+    'Hyderabad, Telangana, India; Hyderabad, Sindh, Pakistan',
+  )
+  expect(first.reply.picker).toMatchObject({ field: 'location', place: 'Hyderabad' })
+  expect(await getAnswers()).toEqual({})
+
+  await talk(
+    'the one in india',
+    [[save(['location', 'Hyderabad, India', 'india'])], 'Great.'],
+    { findPlaces, lastReply: 'Which one?' },
+  )
+  expect(await getAnswers()).toHaveProperty('location.region', 'Telangana, India')
+})
+
+it('saves the city when it does not know the neighbourhood', async () => {
+  const findPlaces = vi.fn<FindPlaces>(async (query) =>
+    query === 'Bangalore' ? [BENGALURU] : [],
+  )
+  await talk(
+    'koramangala, bangalore',
+    [
+      [save(['location', 'Koramangala, Bangalore', 'koramangala, bangalore'])],
+      'Saved.',
+    ],
+    { findPlaces },
+  )
+  expect(findPlaces).toHaveBeenCalledTimes(2)
+  expect(await getAnswers()).toHaveProperty('location.name', 'Bengaluru')
+})
+
+it('changes a saved location in plain text, but not from an old message', async () => {
+  await updateProfile('user-1', { location: requiredAnswers.location })
+  const findPlaces = vi.fn<FindPlaces>(async () => [BENGALURU])
+  await talk('ok', [[save(['location', 'Bangalore', 'bangalore'])], 'Okay.'], {
+    findPlaces,
+  })
+  expect(findPlaces).not.toHaveBeenCalled()
+  expect(await getAnswers()).toHaveProperty('location.name', 'Mumbai')
+
+  await talk(
+    'I moved to Bangalore',
+    [[save(['location', 'Bangalore', 'I moved to Bangalore'])], 'Changed.'],
+    { findPlaces },
+  )
+  expect(await getAnswers()).toHaveProperty('location.name', 'Bengaluru')
+})
+
+it('falls back to the picker when the place search fails', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const { reply } = await talk(
+    'pune',
+    [[save(['location', 'Pune', 'pune'])], 'Please choose Pune.'],
+    {
+      findPlaces: async () => {
+        throw new Error('Photon answered 429')
+      },
+    },
+  )
+  expect(reply.picker).toMatchObject({ field: 'location', place: 'Pune' })
+  expect(await getAnswers()).toEqual({})
+  expect(log).toHaveBeenCalledExactlyOnceWith(
+    'Place search failed: Photon answered 429',
+  )
+})
+
+it('returns to the location once the user has named a place, unless they put it off', async () => {
+  const pause: Call = [
+    'pause_onboarding',
+    { reason: 'new_question', quote: '', nextField: 'gender', place: 'Pune' },
+  ]
+  const generateReply = (contents: string[]) =>
+    createReplyGenerator({
+      model: createModel([[pause], 'Here you go.']),
+      createTools: createProfileTools,
+    })(
+      'user-1',
+      contents.flatMap((content, index) => [
+        ...(index > 0 ? [{ role: 'assistant' as const, content: 'Okay.' }] : []),
+        { role: 'user' as const, content },
+      ]),
+    )
+  const named = await generateReply(['I live in Pune. How do I cook rice?'])
+  expect(named.picker).toMatchObject({ field: 'location', place: 'Pune' })
+  const skipped = await generateReply(['I live in Pune', 'Not now', 'Cook rice?'])
+  expect(skipped.picker).toMatchObject({ field: 'gender' })
+})
+
+it('opens no location picker for a place from an earlier message', async () => {
+  const { reply } = await talk('i am a man', [
+    [
+      save(['gender', 'man', 'i am a man'], ['location', 'Mumbai', 'mumbai']),
+      ['show_options', { field: 'partnerGenderPreference' }],
+    ],
+    'Who would you like to meet?',
+  ])
+  expect(reply.picker).toMatchObject({ field: 'partnerGenderPreference' })
+})
+
+it('sends a place with no other picker', async () => {
+  const { reply } = await talk('i am based in banglore', [
+    [['show_picker', { field: 'dateOfBirth', place: 'Bengaluru' }]],
+    'When were you born?',
+  ])
+  expect(reply.picker).not.toHaveProperty('place')
 })
 
 it('shows no picker for a detail without one', async () => {
@@ -625,4 +1322,71 @@ it('changes only the profile of the token, whatever else names a user', async ()
   expect(await getAnswers('user-1')).toEqual({ firstName: 'Asha' })
   expect(await getAnswers('victim')).toEqual({ firstName: 'Vera' })
   expect(JSON.stringify(model.doGenerateCalls)).not.toContain('Vera')
+})
+
+it('does not return to optional details once the profile is complete', async () => {
+  await saveRequiredAnswers('user-1')
+  await saveBio('user-1', 'I like the sea.')
+  const { reply, model, toolResults } = await talk(
+    'skip all those and teach me java',
+    [
+      [
+        ['show_options', { field: 'foodPreference' }],
+        answerAndReturn('foodPreference'),
+        ['show_options', { field: 'education' }],
+      ],
+      'Java runs on many devices.',
+    ],
+    { lastReply: 'Would you like to add your food preferences?' },
+  )
+  expect(reply).toMatchObject({ text: 'Java runs on many devices.', picker: null })
+  expect(toolResults).toContain('there is nothing to return to')
+  const prompt = JSON.stringify(model.doGenerateCalls[0]?.prompt)
+  expect(prompt).toContain('onboarding is over')
+  expect(prompt).not.toContain('lead back to one missing detail')
+  expect(prompt).not.toContain('continue with my profile')
+})
+
+it('still returns to a required detail that is missing', async () => {
+  await updateProfile('user-1', { firstName: 'Asha' })
+  const { reply, model } = await talk('teach me java', [
+    [answerAndReturn('gender')],
+    'Java runs on many devices. How do you identify?',
+  ])
+  expect(reply.picker).toMatchObject({ field: 'gender' })
+  expect(JSON.stringify(model.doGenerateCalls[0]?.prompt)).not.toContain(
+    'onboarding is over',
+  )
+})
+
+it('shows optional choices when a user with a complete profile wants them', async () => {
+  await saveRequiredAnswers('user-1')
+  await saveBio('user-1', 'I like the sea.')
+  const { reply } = await talk('I want to add what I eat', [
+    [['show_options', { field: 'foodPreference' }]],
+    'What do you eat?',
+  ])
+  expect(reply.picker).toMatchObject({ field: 'foodPreference' })
+})
+
+it('names the detail it saved in a complete profile', async () => {
+  await saveRequiredAnswers('user-1')
+  await saveBio('user-1', 'I like the sea.')
+  const { toolResults } = await talk(
+    'Doctorate',
+    [[save(['education', 'doctorate', 'Doctorate'])], 'Saved as your education.'],
+    { lastReply: 'What is your profession?' },
+  )
+  expect(await getAnswers()).toMatchObject({ education: 'doctorate' })
+  expect(toolResults).toContain('by its name: Education')
+  expect(toolResults).toContain('Nothing required is missing')
+})
+
+it('welcomes a user with a complete profile without asking for more', async () => {
+  await saveRequiredAnswers('user-1')
+  await saveBio('user-1', 'I like the sea.')
+  const { model } = await talk(null, ['Welcome back!'])
+  expect(JSON.stringify(model.doGenerateCalls[0]?.prompt)).toContain(
+    'my profile is complete',
+  )
 })

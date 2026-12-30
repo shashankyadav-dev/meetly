@@ -22,6 +22,8 @@ const envSchema = z
     FIREBASE_STORAGE_EMULATOR_HOST: z.string().optional(),
     GEMINI_API_KEY: z.string().trim().min(1),
     GEMINI_MODEL: z.string().trim().min(1),
+    // An empty value counts as 0, which would let every passage through.
+    KNOWLEDGE_MIN_SIMILARITY: z.coerce.number().gt(0).max(1).default(0.58),
   })
   .refine(
     (env) =>
@@ -53,6 +55,7 @@ export interface AppEnv {
   /** Needed to check photos, even with the storage emulator. */
   hasGoogleCredentials: boolean
   gemini: GeminiConfig
+  knowledgeMinSimilarity: number
 }
 
 /** Validates raw environment values, reporting every problem at once. */
@@ -80,5 +83,6 @@ export function parseEnv(source: NodeJS.ProcessEnv): AppEnv {
     usesAuthEmulator: Boolean(data.FIREBASE_AUTH_EMULATOR_HOST),
     hasGoogleCredentials: Boolean(data.GOOGLE_APPLICATION_CREDENTIALS),
     gemini: { apiKey: data.GEMINI_API_KEY, model: data.GEMINI_MODEL },
+    knowledgeMinSimilarity: data.KNOWLEDGE_MIN_SIMILARITY,
   }
 }

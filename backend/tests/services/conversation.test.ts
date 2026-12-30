@@ -36,10 +36,18 @@ const callError = (statusCode: number, isRetryable = false) =>
 const createTools = async () => ({
   tools: {},
   profileSummary: '{}',
-  outcome: { picker: null, bioToShow: null },
+  outcome: {
+    picker: null,
+    bioToShow: null,
+    isPaused: false,
+    canStillSave: false,
+    stopMessage: null,
+  },
   createPickerCheck: async () => null,
+  findStopMessage: () => null,
   findBioReview: async () => null,
   hasStarted: false,
+  isComplete: false,
 })
 const messages = [{ role: 'user' as const, content: 'Hello' }]
 const replyWith = (doGenerate: Generate, timeoutMs?: number) =>

@@ -22,6 +22,12 @@ import { PlaceMap } from './PlaceMap'
 const SEARCH_DELAY_MS = 400
 const MIN_QUERY_LENGTH = 2
 
+/** Empty when the text is too short to search for. */
+const toQuery = (text: string) => {
+  const query = text.trim()
+  return query.length >= MIN_QUERY_LENGTH ? query : ''
+}
+
 const problems = {
   search: 'Couldn’t search places. Check your connection, then type again.',
   permission:
@@ -36,6 +42,8 @@ export interface LocationPickerProps {
   placeholder?: string
   disabled?: boolean
   className?: string
+  /** Searched for at once. The user still has to choose a result. */
+  initialQuery?: string
   /** Finds places by name. Pass a stable function: a new one searches again. */
   search: (query: string, signal: AbortSignal) => Promise<Place[]>
   /** Finds the place at the user's approximate position. */
@@ -55,19 +63,20 @@ export function LocationPicker({
   placeholder = 'Search for a place',
   disabled = false,
   className,
+  initialQuery = '',
   search,
   findPlaceAt,
   onChange,
 }: LocationPickerProps) {
   const listId = useId()
-  const [text, setText] = useState('')
+  const [text, setText] = useState(initialQuery)
   /** Empty when no search is wanted, such as after picking a place. */
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(() => toQuery(initialQuery))
   const [results, setResults] = useState<Place[] | null>(null)
   const [selected, setSelected] = useState<Place | null>(null)
   const [problem, setProblem] = useState<keyof typeof problems>()
   const [isLocating, setIsLocating] = useState(false)
-  const [isOpen, setIsOpen] = useState(false)
+  const [isOpen, setIsOpen] = useState(initialQuery !== '')
   const [activeIndex, setActiveIndex] = useState(-1)
   const locateRequest = useRef<AbortController>(null)
 
@@ -111,10 +120,9 @@ export function LocationPicker({
 
   const handleTextChange = (event: ChangeEvent<HTMLInputElement>) => {
     const nextText = event.target.value
-    const nextQuery = nextText.trim()
     setText(nextText)
     setIsOpen(true)
-    startSearch(nextQuery.length >= MIN_QUERY_LENGTH ? nextQuery : '')
+    startSearch(toQuery(nextText))
     select(null)
   }
 

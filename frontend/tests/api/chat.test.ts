@@ -69,6 +69,10 @@ it('keeps long conversations within the limits of the endpoint', async () => {
 it.each([
   [{ inputMethod: 'date_picker', validation: { minAge: 18 } }, { minAge: 18 }],
   [{ inputMethod: 'location_picker', validation: {} }, {}],
+  [
+    { inputMethod: 'location_picker', validation: {}, place: 'Pune' },
+    { place: 'Pune' },
+  ],
   [{ inputMethod: 'photo_upload', validation: { maxItems: 6 } }, { maxPhotos: 6 }],
   [
     {

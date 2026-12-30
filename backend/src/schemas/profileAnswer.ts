@@ -18,6 +18,10 @@ function getAge(isoDate: string): number {
   return hadBirthday ? years : years - 1
 }
 
+/** Whether an ISO date of birth is valid, but too recent. */
+export const isTooYoung = (date: string, minAge: number): boolean =>
+  z.iso.date().safeParse(date).success && getAge(date) < minAge
+
 const dateOfBirthSchema = ({
   minAge,
   maxAge,

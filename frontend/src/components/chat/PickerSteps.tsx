@@ -50,9 +50,10 @@ export function LocationStep({
   label,
   busy = false,
   error,
+  initialQuery,
   onAnswer,
   onSkip,
-}: PickerStepProps<Omit<Place, 'id'>>) {
+}: PickerStepProps<Omit<Place, 'id'>> & { initialQuery?: string }) {
   const [place, setPlace] = useState<Place | null>(null)
 
   const confirm = () => {
@@ -72,6 +73,7 @@ export function LocationStep({
         label={label}
         error={error}
         disabled={busy}
+        initialQuery={initialQuery}
         search={searchPlaces}
         findPlaceAt={findPlaceAt}
         onChange={setPlace}

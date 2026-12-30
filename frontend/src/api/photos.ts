@@ -27,8 +27,8 @@ export const uploadProfilePhoto = (
   })
 
 /**
- * Why the check for forbidden content refused a photo, such as `adult`. Null
- * if the upload failed for another reason.
+ * Why the photo check refused a photo or could not decide on it, such as
+ * `no_face`. Null if the upload failed for another reason.
  */
 export function getRejectionReasons(error: unknown): string[] | null {
   if (!(error instanceof ApiError) || error.status !== 422) return null

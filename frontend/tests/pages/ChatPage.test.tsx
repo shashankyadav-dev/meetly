@@ -229,10 +229,8 @@ const chooseDate = (year = '1996') => {
 }
 const getContinue = () => screen.getByRole('button', { name: 'Continue' })
 
-it('turns typing off while a picker is open, saves the answer and tells Priya', async () => {
+it('saves the answer of a picker and tells Priya', async () => {
   await openChat(datePicker)
-  expect(getInput()).toBeDisabled()
-  expect(getSendButton()).toBeDisabled()
   expect(screen.getByRole('log')).toHaveFocus()
 
   saveAnswer.mockResolvedValueOnce({ isSaved: true })
@@ -250,6 +248,62 @@ it('turns typing off while a picker is open, saves the answer and tells Priya', 
   expect(getTexts(1)).toEqual([greeting, '12 April 1996'])
   expect(screen.queryByLabelText('Day')).not.toBeInTheDocument()
   expect(getInput()).toBeEnabled()
+})
+
+it('lets the user type something else while a picker is open', async () => {
+  await openChat(datePicker)
+  requestReply.mockResolvedValueOnce(reply('Canberra.'))
+  say('What is the capital of Australia?')
+
+  expect(await screen.findByText('Canberra.')).toBeInTheDocument()
+  expect(getTexts(1)).toEqual([greeting, 'What is the capital of Australia?'])
+  expect(screen.queryByLabelText('Day')).not.toBeInTheDocument()
+  expect(saveAnswer).not.toHaveBeenCalled()
+
+  requestReply.mockResolvedValueOnce(reply('When were you born?', datePicker))
+  say('Thanks')
+  expect(await screen.findByLabelText('Day')).toBeInTheDocument()
+})
+
+it('sends nothing typed while a picker is saving, and keeps the draft', async () => {
+  await openChat(datePicker)
+  let finishSaving = (_result: { isSaved: boolean }) => {}
+  saveAnswer.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishSaving = resolve
+    }),
+  )
+  chooseDate()
+  fireEvent.click(getContinue())
+  type('One question')
+  expect(getSendButton()).toBeDisabled()
+  fireEvent.keyDown(getInput(), { key: 'Enter' })
+  expect(requestReply).toHaveBeenCalledOnce()
+  expect(saveAnswer.mock.calls[0]?.[2]?.aborted).toBe(false)
+
+  requestReply.mockResolvedValueOnce(reply('Thank you.'))
+  await act(async () => finishSaving({ isSaved: true }))
+  expect(await screen.findByText('Thank you.')).toBeInTheDocument()
+  expect(getTexts(1)).toEqual([greeting, '12 April 1996'])
+  expect(getInput()).toHaveValue('One question')
+  expect(getSendButton()).toBeEnabled()
+})
+
+it('does not interrupt a draft when a picker opens', async () => {
+  await openChat()
+  let finishReply = (_reply: PriyaReply) => {}
+  requestReply.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishReply = resolve
+    }),
+  )
+  say('Hi')
+  getInput().focus()
+  type('And also')
+  await act(async () => finishReply(reply('When were you born?', datePicker)))
+  expect(screen.getByLabelText('Day')).toBeInTheDocument()
+  expect(getInput()).toHaveFocus()
+  expect(getInput()).toHaveValue('And also')
 })
 
 it('uses the limits of the requirement in the picker', async () => {
@@ -271,7 +325,7 @@ it('keeps the picker open and does not tell Priya when saving fails', async () =
   fireEvent.click(getContinue())
   expect(await screen.findByText(/can’t be used/)).toBeInTheDocument()
   expect(requestReply).toHaveBeenCalledOnce()
-  expect(getInput()).toBeDisabled()
+  expect(screen.getByLabelText('Day')).toBeInTheDocument()
 })
 
 it('lets the user put a picker off, without saving anything', async () => {
@@ -309,6 +363,38 @@ it('saves a searched place with its position', async () => {
   expect(await screen.findByText('Nice city.')).toBeInTheDocument()
   expect(saveAnswer.mock.calls[0]?.slice(0, 2)).toEqual(['location', pune])
   expect(getTexts(1)).toEqual([greeting, 'Pune, Maharashtra, India'])
+})
+
+it('searches for the place Priya passes on, but leaves the choice to the user', async () => {
+  const bengaluru = {
+    name: 'Bengaluru',
+    region: 'Karnataka, India',
+    latitude: 12.97,
+    longitude: 77.59,
+  }
+  vi.mocked(searchPlaces).mockResolvedValue([{ id: 'R2', ...bengaluru }])
+  await openChat({
+    field: 'location',
+    label: 'Location',
+    inputMethod: 'location_picker',
+    place: 'Bangalore',
+  })
+  expect(screen.getByRole('combobox')).toHaveValue('Bangalore')
+
+  const option = await screen.findByRole('option')
+  expect(vi.mocked(searchPlaces)).toHaveBeenLastCalledWith(
+    'Bangalore',
+    expect.any(AbortSignal),
+  )
+  expect(getContinue()).toBeDisabled()
+  expect(saveAnswer).not.toHaveBeenCalled()
+
+  saveAnswer.mockResolvedValueOnce({ isSaved: true })
+  requestReply.mockResolvedValueOnce(reply('Nice city.'))
+  fireEvent.click(option)
+  fireEvent.click(getContinue())
+  expect(await screen.findByText('Nice city.')).toBeInTheDocument()
+  expect(saveAnswer.mock.calls[0]?.slice(0, 2)).toEqual(['location', bengaluru])
 })
 
 const photoPicker: PickerRequest = {
@@ -382,6 +468,15 @@ it.each([
   [['adult', 'racy'], /b\.png seems to show nudity/],
   [['violence'], /b\.png seems to show violence/],
   [['racy'], /b\.png seems too revealing/],
+  [['no_face'], /b\.png doesn’t seem to show a face/],
+  [['document'], /b\.png seems to be a document/],
+  [['screenshot'], /b\.png seems to be a screenshot/],
+  [['meme'], /b\.png seems to be a meme/],
+  [['unclear_face', 'possible_meme'], /b\.png doesn’t show a face clearly/],
+  [['possible_weapon'], /b\.png may show a weapon/],
+  [['possible_document'], /b\.png may be a document/],
+  [['possible_screenshot'], /b\.png may be a screenshot/],
+  [['possible_meme'], /b\.png may be a meme/],
   [['something new'], /b\.png doesn’t fit our photo rules/],
 ])('explains a photo rejected for %j, then takes another', async (reasons, text) => {
   await openChat(photoPicker)

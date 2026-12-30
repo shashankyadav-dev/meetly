@@ -21,6 +21,16 @@ const rejectionProblems = [
   ['adult', 'seems to show nudity or sexual content.'],
   ['violence', 'seems to show violence.'],
   ['racy', 'seems too revealing for a profile.'],
+  ['screenshot', 'seems to be a screenshot.'],
+  ['document', 'seems to be a document.'],
+  ['meme', 'seems to be a meme.'],
+  ['no_face', 'doesn’t seem to show a face.'],
+  // The check could not decide on these.
+  ['unclear_face', 'doesn’t show a face clearly enough.'],
+  ['possible_weapon', 'may show a weapon.'],
+  ['possible_screenshot', 'may be a screenshot.'],
+  ['possible_document', 'may be a document.'],
+  ['possible_meme', 'may be a meme.'],
 ] as const
 
 /** What to tell the user about a refused photo, if choosing another one helps. */

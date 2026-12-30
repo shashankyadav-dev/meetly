@@ -22,10 +22,10 @@ export type OptionsRequest = { field: string; label: string } & (
   | { inputMethod: 'multi_select'; choices: Choice[]; maxChoices?: number }
 )
 
-/** A picker to show instead of the text input. Its limits come from the API. */
+/** A picker to show in the conversation. Its limits come from the API. */
 export type PickerRequest = { field: string; label: string } & (
   | { inputMethod: 'date_picker'; minAge?: number }
-  | { inputMethod: 'location_picker' }
+  | { inputMethod: 'location_picker'; place?: string }
   | { inputMethod: 'photo_upload'; maxPhotos?: number }
 )
 
@@ -82,7 +82,12 @@ function parsePicker(data: unknown): PickerRequest | OptionsRequest | null {
           minAge: toOptionalNumber(validation.minAge),
         }
       case 'location_picker':
-        return { field, label, inputMethod }
+        return {
+          field,
+          label,
+          inputMethod,
+          place: typeof data.place === 'string' ? data.place : undefined,
+        }
       case 'photo_upload':
         return {
           field,

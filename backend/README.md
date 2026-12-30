@@ -10,6 +10,7 @@ Needs Node 22.18 or newer and a running MongoDB.
 npm install
 cp .env.example .env
 npm run seed
+npm run kb:ingest
 npm run dev
 ```
 
@@ -39,6 +40,7 @@ Without a key everything else works, and photo requests get a 503.
 | `npm run build` | Type-check and compile to `dist/` |
 | `npm start` | Run the compiled server |
 | `npm run seed` | Add missing profile requirements to MongoDB; run it after filling in `.env` |
+| `npm run kb:ingest` | Embed `knowledge/*.md` with Gemini and store it in MongoDB for Priya. Run it after filling in `.env` and after every change to these files; only changed passages are embedded again |
 | `npm run typecheck` | Type-check only |
 | `npm run lint` | Lint with oxlint |
 | `npm test` | Run tests once. Needs MongoDB on `127.0.0.1:27017` or `MONGODB_TEST_SERVER`; uses temporary databases |
@@ -56,7 +58,8 @@ Without a key everything else works, and photo requests get a 503.
 | `src/services` | Business logic |
 | `src/models` | Mongoose models, described in [profile data model](../docs/profile-data-model.md) |
 | `src/schemas` | Zod schemas of profile requirements and answers |
-| `src/seeds` | Initial profile requirements |
+| `src/seeds` | Initial profile requirements, and the script that loads the knowledge base |
+| `knowledge` | What Priya may say about Meetly, see [Priya chat](../docs/priya-chat.md#knowledge-about-meetly) |
 | `src/middleware` | Sign-in check and error responses |
 | `src/lib` | MongoDB, Firebase, Gemini and Cloud Vision setup, `HttpError`, `parseBody` |
 | `tests` | Tests, in the same folders as the code they cover in `src` |
@@ -81,9 +84,15 @@ Without a key everything else works, and photo requests get a 503.
 check `rejected`.
 
 Photos cannot be changed with `PATCH /api/profile`. Uploading can also answer 400 `invalid_photo`, 409
-`too_many_photos`, 413, 415 `unsupported_photo_type`, 422 `photo_rejected`, 503
-`photo_storage_unavailable` and 503 `photo_moderation_unavailable`. Only `photo_rejected` has
-`reasons`, one or more of `adult`, `violence` and `racy`:
+`too_many_photos`, 413, 415 `unsupported_photo_type`, 422 `photo_rejected`, 422
+`photo_review_required`, 503 `photo_storage_unavailable` and 503 `photo_moderation_unavailable`. The
+photo is stored in none of these cases. Both 422 errors have `reasons`:
+
+| Error | `reasons` |
+| --- | --- |
+| `photo_rejected` | `adult`, `violence`, `racy`, `no_face`, `screenshot`, `document`, `meme` |
+| `photo_review_required`: the check could not decide | `unclear_face`, `possible_weapon`, `possible_screenshot`, `possible_document`, `possible_meme` |
+
 `{ "error": { "code": "photo_rejected", "message": "...", "reasons": ["adult"] } }`.
 
 `POST /api/conversation` takes `{ "messages": [{ "role": "user", "content": "..." }] }`: the whole
@@ -99,7 +108,8 @@ returns Priya's greeting. `role` is `user` or `assistant`. At most
 | 504 | `assistant_timeout` | No reply within 30 seconds |
 
 `picker` is `null`, or asks the client to show a picker or options with the message:
-`{ "field", "label", "inputMethod", "validation" }`, where `inputMethod` is `date_picker`,
+`{ "field", "label", "inputMethod", "validation" }`, for a location sometimes with `place`, a town to
+search for first, where `inputMethod` is `date_picker`,
 `location_picker`, `photo_upload`, `single_select` or `multi_select`. For the last two,
 `validation.choices` are the options, straight from MongoDB. The client saves the answer first (photos with
 `POST /api/profile/photos`, the rest with `PATCH /api/profile`) and then
@@ -119,12 +129,15 @@ Errors always look like `{ "error": { "code": "not_found", "message": "..." } }`
 - **Priya works on the profile through tools** in `src/services/profileTools.ts`, which call the
   services in `profile.ts`. They are created for each request with the user ID from the token, so the
   model cannot choose whose profile it changes. Fields and choices come from MongoDB.
-- **The backend enforces what matters, not the prompt**: location and photos only come from pickers,
+- **The backend enforces what matters, not the prompt**: photos only come from the picker, a typed
+  location is saved only with the position of a clear match from the place search,
   a bio is suggested only when
   everything else required is there, answered fields change only if the quoted words are in the latest message, and a bio can be
   approved only if Priya's previous message showed it.
 - **A second, small Gemini request checks for forgotten pickers** when a reply has none although a
   detail with a picker is missing. Instructions alone did not make the model open them reliably.
+- **Priya answers questions about Meetly from `knowledge/`**, searched by meaning. The embeddings are in
+  the local MongoDB and compared in Node.js, so no vector database is needed.
 - **Profile answers go to Google** as part of the prompt. The coordinates of a location do not.
 - **Google accounts only**: valid tokens from other Firebase sign-in methods get a 403.
 - **Conversations are not stored**: the client sends the whole conversation each time, so it could
@@ -135,11 +148,16 @@ Errors always look like `{ "error": { "code": "not_found", "message": "..." } }`
 - **Photos go through this API, never directly to Firebase**: `storage.rules` denies all direct access.
 - **Every photo is encoded again** as WebP, at most 2048 pixels wide and high. That proves it is an
   image and removes metadata, such as where it was taken.
-- **Every photo is checked by Cloud Vision SafeSearch before it is stored**, since every signed-in user
-  can load stored photos. Google gets the file as it would be stored, so without metadata. The limits
-  are in `src/services/photoModeration.ts`.
-- **A photo that cannot be checked is refused** with a 503: an outage, a timeout and an incomplete or
-  unknown rating never count as approval.
+- **Every photo is checked by Cloud Vision before it is stored**, since every signed-in user can load
+  stored photos. Google gets the file as it would be stored, so without metadata. The limits are in
+  `src/services/photoModeration.ts`.
+- **One request asks for SafeSearch, faces, labels and text.** Google bills each of the four.
+- **Every photo needs a clear face.** Faces are detected, not recognised: nothing tells whose they are.
+  With a clear face, text alone never counts against a photo.
+- **Nobody reviews photos**, so one the check cannot decide on is refused with `photo_review_required`.
+- **A photo that cannot be checked is refused** with a 503: an outage, a timeout and a missing or
+  malformed answer never count as approval. An empty list of faces is an answer, no labels at all are
+  not. A list Google leaves out looks the same as an empty one, so missing text goes unnoticed.
 - **Photos stored before this check existed are not checked again.**
 - **The Auth emulator needs a `demo-` project ID**: with an emulator set, the Firebase SDK accepts
   unsigned tokens, so the server refuses to start with it on a real project.

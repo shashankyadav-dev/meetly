@@ -22,6 +22,7 @@ it('reads valid values and defaults the port', () => {
     usesAuthEmulator: false,
     hasGoogleCredentials: false,
     gemini: { apiKey: 'key', model: 'gemini-test' },
+    knowledgeMinSimilarity: 0.58,
   })
 })
 
@@ -72,6 +73,15 @@ it.each([undefined, '', ' '])('refuses the Gemini API key %j', (apiKey) => {
   expect(() => parseEnv({ ...valid, GEMINI_API_KEY: apiKey })).toThrow(
     'GEMINI_API_KEY',
   )
+})
+
+it('takes a similarity threshold that filters something', () => {
+  const parse = (KNOWLEDGE_MIN_SIMILARITY: string) =>
+    parseEnv({ ...valid, KNOWLEDGE_MIN_SIMILARITY })
+  expect(parse('0.7').knowledgeMinSimilarity).toBe(0.7)
+  for (const value of ['', '0', '1.5', 'high']) {
+    expect(() => parse(value)).toThrow('KNOWLEDGE_MIN_SIMILARITY')
+  }
 })
 
 it('never prints the value of an invalid variable', () => {
