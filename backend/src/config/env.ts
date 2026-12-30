@@ -16,7 +16,7 @@ const envSchema = z
     FIREBASE_STORAGE_BUCKET: z
       .string()
       .regex(/^[a-z0-9][a-z0-9._-]+$/, 'must be a bucket name without gs://'),
-    // The rest is read by the Firebase SDK itself, so it only needs checking.
+    // The rest is read by Google's SDKs themselves, so it only needs checking.
     GOOGLE_APPLICATION_CREDENTIALS: z.string().optional(),
     FIREBASE_AUTH_EMULATOR_HOST: z.string().optional(),
     FIREBASE_STORAGE_EMULATOR_HOST: z.string().optional(),
@@ -50,7 +50,8 @@ export interface AppEnv {
   mongodbUri: string
   firebase: FirebaseConfig
   usesAuthEmulator: boolean
-  hasStorageCredentials: boolean
+  /** Needed to check photos, even with the storage emulator. */
+  hasGoogleCredentials: boolean
   gemini: GeminiConfig
 }
 
@@ -77,10 +78,7 @@ export function parseEnv(source: NodeJS.ProcessEnv): AppEnv {
       storageBucket: data.FIREBASE_STORAGE_BUCKET,
     },
     usesAuthEmulator: Boolean(data.FIREBASE_AUTH_EMULATOR_HOST),
-    hasStorageCredentials: Boolean(
-      data.GOOGLE_APPLICATION_CREDENTIALS ||
-      data.FIREBASE_STORAGE_EMULATOR_HOST,
-    ),
+    hasGoogleCredentials: Boolean(data.GOOGLE_APPLICATION_CREDENTIALS),
     gemini: { apiKey: data.GEMINI_API_KEY, model: data.GEMINI_MODEL },
   }
 }

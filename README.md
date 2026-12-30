@@ -18,6 +18,9 @@ firebase emulators:start --only auth,storage --project demo-meetly
 Set `demo-meetly` as the project ID and uncomment the emulator settings in both environment files.
 Google's window then offers made-up accounts. Accounts and photos disappear when the emulators stop.
 
+Uploading photos also needs a Google Cloud key, because every photo is checked by Cloud Vision, which
+has no emulator. See the [backend setup](backend/README.md#setup).
+
 ## Settings
 
 Settings live in `backend/.env` and `frontend/.env.local`. Git ignores both; copy them from the

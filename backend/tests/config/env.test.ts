@@ -20,7 +20,7 @@ it('reads valid values and defaults the port', () => {
       storageBucket: 'demo-meetly.appspot.com',
     },
     usesAuthEmulator: false,
-    hasStorageCredentials: false,
+    hasGoogleCredentials: false,
     gemini: { apiKey: 'key', model: 'gemini-test' },
   })
 })
@@ -46,10 +46,17 @@ it('allows the auth emulator for demo projects only', () => {
 
 it('allows the storage emulator for demo projects only', () => {
   const emulator = { ...valid, FIREBASE_STORAGE_EMULATOR_HOST: '127.0.0.1:9199' }
-  expect(parseEnv(emulator).hasStorageCredentials).toBe(true)
+  expect(parseEnv(emulator).firebase.projectId).toBe('demo-meetly')
   expect(() =>
     parseEnv({ ...emulator, FIREBASE_PROJECT_ID: 'meetly-live' }),
   ).toThrow('FIREBASE_STORAGE_EMULATOR_HOST')
+})
+
+it('needs Google credentials even with the storage emulator', () => {
+  const emulator = { ...valid, FIREBASE_STORAGE_EMULATOR_HOST: '127.0.0.1:9199' }
+  expect(parseEnv(emulator).hasGoogleCredentials).toBe(false)
+  const withKey = { ...emulator, GOOGLE_APPLICATION_CREDENTIALS: '/key.json' }
+  expect(parseEnv(withKey).hasGoogleCredentials).toBe(true)
 })
 
 it.each([undefined, '', 'gs://bucket', 'bucket/photos'])(

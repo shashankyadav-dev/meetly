@@ -12,6 +12,7 @@ import {
 } from '../controllers/profile.ts'
 import type { VerifyToken } from '../lib/firebase.ts'
 import type { PhotoStorage } from '../lib/photoStorage.ts'
+import type { RatePhoto } from '../lib/vision.ts'
 import { readImage } from '../middleware/readImage.ts'
 import { requireAuth } from '../middleware/requireAuth.ts'
 import type { GenerateReply } from '../services/conversation.ts'
@@ -20,12 +21,14 @@ export interface ApiDependencies {
   verifyToken: VerifyToken
   generateReply: GenerateReply
   photoStorage: PhotoStorage
+  ratePhoto: RatePhoto
 }
 
 export function createApiRouter({
   verifyToken,
   generateReply,
   photoStorage,
+  ratePhoto,
 }: ApiDependencies): Router {
   const router = Router()
 
@@ -39,7 +42,11 @@ export function createApiRouter({
   router.put('/profile/bio', putBio)
   router.post('/profile/bio/approval', postBioApproval)
   router.post('/profile/completion', postCompletion(photoStorage))
-  router.post('/profile/photos', readImage, postPhoto(photoStorage))
+  router.post(
+    '/profile/photos',
+    readImage,
+    postPhoto(photoStorage, ratePhoto),
+  )
   router.delete('/profile/photos/:photoId', deletePhoto(photoStorage))
   router.get('/photos/:photoId', showPhoto(photoStorage))
   router.post('/conversation', postConversation(generateReply))

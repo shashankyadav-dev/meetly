@@ -1,4 +1,6 @@
+import { ApiError } from './client'
 import { apiRequest } from './index'
+import { isRecord } from './parse'
 
 function parsePhotoId(data: unknown): string {
   if (
@@ -23,6 +25,19 @@ export const uploadProfilePhoto = (
     signal,
     parse: parsePhotoId,
   })
+
+/**
+ * Why the check for forbidden content refused a photo, such as `adult`. Null
+ * if the upload failed for another reason.
+ */
+export function getRejectionReasons(error: unknown): string[] | null {
+  if (!(error instanceof ApiError) || error.status !== 422) return null
+  const details = isRecord(error.body) ? error.body.error : undefined
+  const reasons = isRecord(details) ? details.reasons : undefined
+  return Array.isArray(reasons)
+    ? reasons.filter((reason) => typeof reason === 'string')
+    : []
+}
 
 function parsePhoto(data: unknown): Blob {
   if (data instanceof Blob) return data

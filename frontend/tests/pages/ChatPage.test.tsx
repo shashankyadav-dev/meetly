@@ -31,7 +31,8 @@ vi.mock('../../src/api/profile')
 vi.mock('../../src/components/auth/AccountMenu', () => ({
   AccountMenu: () => null,
 }))
-vi.mock('../../src/api/photos', () => ({
+vi.mock('../../src/api/photos', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/api/photos')>()),
   uploadProfilePhoto: vi.fn(),
   deleteProfilePhoto: vi.fn(),
 }))
@@ -375,6 +376,30 @@ it('names a refused photo, and deletes a stored one that is removed', async () =
   expect(deletePhoto.mock.calls[0]?.[0]).toBe('id-a')
   expect(getUploaded()).toEqual(['a.png', 'b.png', 'c.png'])
   expect(getTexts(1)?.at(-1)).toBe('I added 1 photo')
+})
+
+it.each([
+  [['adult', 'racy'], /b\.png seems to show nudity/],
+  [['violence'], /b\.png seems to show violence/],
+  [['racy'], /b\.png seems too revealing/],
+  [['something new'], /b\.png doesn’t fit our photo rules/],
+])('explains a photo rejected for %j, then takes another', async (reasons, text) => {
+  await openChat(photoPicker)
+  uploadPhoto.mockResolvedValueOnce('id-a')
+  uploadPhoto.mockRejectedValueOnce(new ApiError(422, { error: { reasons } }))
+  choosePhotos(createPhoto('a.png'), createPhoto('b.png'))
+  fireEvent.click(getContinue())
+  expect(await screen.findByText(text)).toBeInTheDocument()
+  expect(requestReply).toHaveBeenCalledOnce()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Remove photo 2' }))
+  choosePhotos(createPhoto('c.png'))
+  uploadPhoto.mockResolvedValueOnce('id-c')
+  requestReply.mockResolvedValueOnce(reply('Nice.'))
+  fireEvent.click(getContinue())
+  expect(await screen.findByText('Nice.')).toBeInTheDocument()
+  expect(getUploaded()).toEqual(['a.png', 'b.png', 'c.png'])
+  expect(deletePhoto).not.toHaveBeenCalled()
 })
 
 const bio: BioReview = { text: 'I hike.', maxLength: 500 }

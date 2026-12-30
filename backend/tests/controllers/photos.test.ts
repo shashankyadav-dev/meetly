@@ -5,6 +5,7 @@ import sharp from 'sharp'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { createApp } from '../../src/app.ts'
 import { HttpError } from '../../src/lib/HttpError.ts'
+import type { RatePhoto } from '../../src/lib/vision.ts'
 import { ProfileRequirementModel } from '../../src/models/ProfileRequirement.ts'
 import { UserProfileModel } from '../../src/models/UserProfile.ts'
 import { getProfileStatus } from '../../src/services/profile.ts'
@@ -14,6 +15,13 @@ import { useTestDatabase } from '../helpers/testDatabase.ts'
 useTestDatabase()
 
 const storage = createMemoryStorage()
+/** Stands in for Cloud Vision. */
+const ratePhoto = vi.fn<RatePhoto>()
+const harmless = {
+  adult: 'VERY_UNLIKELY',
+  racy: 'UNLIKELY',
+  violence: 'VERY_UNLIKELY',
+} as const
 let server: Server
 let photo: Buffer
 
@@ -25,6 +33,7 @@ beforeAll(async () => {
     verifyToken: async (token) => ({ uid: token, email: null }),
     generateReply: vi.fn(),
     photoStorage: storage,
+    ratePhoto,
   }).listen(0)
   await once(server, 'listening')
 })
@@ -36,6 +45,7 @@ afterAll(() => {
 beforeEach(() => {
   storage.files.clear()
   vi.restoreAllMocks()
+  ratePhoto.mockReset().mockResolvedValue(harmless)
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
@@ -131,7 +141,54 @@ it.each([
 ])('refuses %s', async (_case, body, type, status) => {
   const response = await send('POST', '/profile/photos', { body, type })
   expect(response.status).toBe(status)
+  expect(ratePhoto).not.toHaveBeenCalled()
   expect(storage.files.size).toBe(0)
+  expect(await UserProfileModel.countDocuments()).toBe(0)
+})
+
+it('rates exactly the file it stores', async () => {
+  const photoId = await upload()
+  expect(ratePhoto).toHaveBeenCalledOnce()
+  expect(ratePhoto.mock.calls[0]?.[0]).toEqual(storage.files.get(photoId))
+})
+
+it('refuses a forbidden photo with the reasons, keeping earlier ones', async () => {
+  const allowed = await upload()
+  const save = vi.spyOn(storage, 'save')
+  ratePhoto.mockResolvedValue({
+    adult: 'VERY_LIKELY',
+    racy: 'VERY_LIKELY',
+    violence: 'UNLIKELY',
+  })
+  const response = await send('POST', '/profile/photos', { body: photo })
+  expect(response.status).toBe(422)
+  expect(await response.json()).toEqual({
+    error: {
+      code: 'photo_rejected',
+      message: expect.any(String),
+      reasons: ['adult', 'racy'],
+    },
+  })
+  expect(save).not.toHaveBeenCalled()
+  expect(await getPhotos()).toEqual([allowed])
+})
+
+it('counts a refused photo as missing', async () => {
+  ratePhoto.mockResolvedValue({ ...harmless, violence: 'LIKELY' })
+  await send('POST', '/profile/photos', { body: photo })
+  const { missingRequiredFields } = await getProfileStatus('asha')
+  expect(missingRequiredFields).toContain('photos')
+})
+
+it.each([
+  [new HttpError(503, 'photo_moderation_unavailable', 'Try later.'), 503],
+  [new Error('unexpected'), 500],
+])('never stores a photo that could not be rated: %s', async (error, status) => {
+  const save = vi.spyOn(storage, 'save')
+  ratePhoto.mockRejectedValue(error)
+  const response = await send('POST', '/profile/photos', { body: photo })
+  expect(response.status).toBe(status)
+  expect(save).not.toHaveBeenCalled()
   expect(await UserProfileModel.countDocuments()).toBe(0)
 })
 

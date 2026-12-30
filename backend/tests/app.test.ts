@@ -24,6 +24,7 @@ beforeEach(async () => {
     verifyToken,
     generateReply,
     photoStorage: createMemoryStorage(),
+    ratePhoto: vi.fn(),
   }).listen(0)
   await once(server, 'listening')
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`

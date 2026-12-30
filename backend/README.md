@@ -17,12 +17,17 @@ Set `FIREBASE_PROJECT_ID` in `.env` to the project the frontend uses; with any o
 signed-in request gets a 401. To work without a Firebase project, use the
 [local sign-in setup](../README.md#local-sign-in-and-photos). Also set `GEMINI_API_KEY`: the server does not start without it. Then `http://localhost:3000/api/health` should report `ok`.
 
-Photos need the Firebase Storage bucket and a service account key:
+Photos need the Firebase Storage bucket, the Cloud Vision API and a service account key:
 
 1. Set `FIREBASE_STORAGE_BUCKET` to the bucket name in the Firebase console under **Storage**.
 2. Create a key under **Project settings > Service accounts > Generate new private key**. It gives full
    access to the project, so keep the file outside the repository.
-3. Set `GOOGLE_APPLICATION_CREDENTIALS` to the absolute path of the file and restart.
+3. Enable the **Cloud Vision API** and billing in the Google Cloud project of that key.
+4. Set `GOOGLE_APPLICATION_CREDENTIALS` to the absolute path of the file and restart.
+
+The key is also needed with the emulators, because Cloud Vision has none: photos are then stored
+locally, but still sent to Google to be checked. With a `demo-` project ID, use the key of any real
+project that has the API enabled.
 
 Without a key everything else works, and photo requests get a 503.
 
@@ -53,7 +58,7 @@ Without a key everything else works, and photo requests get a 503.
 | `src/schemas` | Zod schemas of profile requirements and answers |
 | `src/seeds` | Initial profile requirements |
 | `src/middleware` | Sign-in check and error responses |
-| `src/lib` | MongoDB, Firebase and Gemini setup, `HttpError`, `parseBody` |
+| `src/lib` | MongoDB, Firebase, Gemini and Cloud Vision setup, `HttpError`, `parseBody` |
 | `tests` | Tests, in the same folders as the code they cover in `src` |
 
 ## API
@@ -76,7 +81,10 @@ Without a key everything else works, and photo requests get a 503.
 check `rejected`.
 
 Photos cannot be changed with `PATCH /api/profile`. Uploading can also answer 400 `invalid_photo`, 409
-`too_many_photos`, 413, 415 `unsupported_photo_type` and 503 `photo_storage_unavailable`.
+`too_many_photos`, 413, 415 `unsupported_photo_type`, 422 `photo_rejected`, 503
+`photo_storage_unavailable` and 503 `photo_moderation_unavailable`. Only `photo_rejected` has
+`reasons`, one or more of `adult`, `violence` and `racy`:
+`{ "error": { "code": "photo_rejected", "message": "...", "reasons": ["adult"] } }`.
 
 `POST /api/conversation` takes `{ "messages": [{ "role": "user", "content": "..." }] }`: the whole
 conversation, oldest first, ending with a `user` message. An empty list
@@ -123,10 +131,16 @@ Errors always look like `{ "error": { "code": "not_found", "message": "..." } }`
   also invent earlier replies. That can only affect the user's own profile.
 - **Gemini errors are logged by status and message only**: the SDK's error objects contain what the
   user wrote.
-- **The service account key is for photos only**: checking ID tokens needs just the project ID.
+- **The service account key is for photos only**, to check and store them: checking ID tokens needs just the project ID.
 - **Photos go through this API, never directly to Firebase**: `storage.rules` denies all direct access.
 - **Every photo is encoded again** as WebP, at most 2048 pixels wide and high. That proves it is an
   image and removes metadata, such as where it was taken.
+- **Every photo is checked by Cloud Vision SafeSearch before it is stored**, since every signed-in user
+  can load stored photos. Google gets the file as it would be stored, so without metadata. The limits
+  are in `src/services/photoModeration.ts`.
+- **A photo that cannot be checked is refused** with a 503: an outage, a timeout and an incomplete or
+  unknown rating never count as approval.
+- **Photos stored before this check existed are not checked again.**
 - **The Auth emulator needs a `demo-` project ID**: with an emulator set, the Firebase SDK accepts
   unsigned tokens, so the server refuses to start with it on a real project.
 - **Revoked sessions last up to an hour**: ID tokens are checked without asking Firebase whether the

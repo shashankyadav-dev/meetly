@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { ApiError } from '../api/client'
-import { deleteProfilePhoto, uploadProfilePhoto } from '../api/photos'
+import {
+  deleteProfilePhoto,
+  getRejectionReasons,
+  uploadProfilePhoto,
+} from '../api/photos'
 import { approveBio, saveBio, saveProfileAnswer } from '../api/profile'
 
 const REFUSED = 'This can’t be used. Please choose again.'
@@ -10,6 +14,24 @@ const photoProblems: Record<number, string> = {
   409: 'doesn’t fit: your profile has all its photos. Remove it to go on.',
   413: 'is too large. Remove it and choose another photo.',
   415: 'can’t be used. Remove it and choose another photo.',
+}
+
+// The most serious reason first: only one is shown.
+const rejectionProblems = [
+  ['adult', 'seems to show nudity or sexual content.'],
+  ['violence', 'seems to show violence.'],
+  ['racy', 'seems too revealing for a profile.'],
+] as const
+
+/** What to tell the user about a refused photo, if choosing another one helps. */
+function describePhotoProblem(error: unknown): string | undefined {
+  const reasons = getRejectionReasons(error)
+  if (reasons) {
+    const known = rejectionProblems.find(([reason]) => reasons.includes(reason))
+    const problem = known?.[1] ?? 'doesn’t fit our photo rules.'
+    return `${problem} Remove it and choose another photo.`
+  }
+  return error instanceof ApiError ? photoProblems[error.status] : undefined
 }
 
 /** Saves answers from pickers to the profile of the signed-in user. */
@@ -73,8 +95,7 @@ export function useSaveAnswer() {
         try {
           stored.set(photo, await uploadProfilePhoto(photo, signal))
         } catch (reason) {
-          const problem =
-            reason instanceof ApiError && photoProblems[reason.status]
+          const problem = describePhotoProblem(reason)
           if (!problem) throw reason
           return `${photo.name} ${problem}`
         }

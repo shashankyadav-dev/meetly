@@ -4,7 +4,9 @@ import { parseEnv } from './config/env.ts'
 import { connectDatabase, disconnectDatabase } from './lib/database.ts'
 import { createFirebaseApp, createTokenVerifier } from './lib/firebase.ts'
 import { createGeminiModel } from './lib/gemini.ts'
+import { logPhotoStep } from './lib/photoDiagnostics.ts'
 import { createPhotoStorage } from './lib/photoStorage.ts'
+import { createPhotoRater } from './lib/vision.ts'
 import { createReplyGenerator } from './services/conversation.ts'
 import { createProfileTools } from './services/profileTools.ts'
 
@@ -13,16 +15,23 @@ async function start(): Promise<void> {
   if (env.usesAuthEmulator) {
     console.warn('Using the Firebase Auth emulator: sign-ins are not secure.')
   }
-  if (!env.hasStorageCredentials) {
+  if (!env.hasGoogleCredentials) {
     console.warn(
       'GOOGLE_APPLICATION_CREDENTIALS is not set: photos need the Google Cloud login of this machine.',
     )
   }
+  logPhotoStep('server_started', {
+    pid: process.pid,
+    hasGoogleCredentials: env.hasGoogleCredentials,
+    usesAuthEmulator: env.usesAuthEmulator,
+    usesStorageEmulator: Boolean(process.env.FIREBASE_STORAGE_EMULATOR_HOST),
+  })
   const firebaseApp = createFirebaseApp(env.firebase)
   const app = createApp({
     frontendOrigin: env.frontendOrigin,
     verifyToken: createTokenVerifier(firebaseApp),
     photoStorage: createPhotoStorage(firebaseApp),
+    ratePhoto: createPhotoRater(),
     generateReply: createReplyGenerator({
       model: createGeminiModel(env.gemini),
       createTools: createProfileTools,

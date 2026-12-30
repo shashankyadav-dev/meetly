@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { HttpError } from '../lib/HttpError.ts'
+import { logPhotoStep } from '../lib/photoDiagnostics.ts'
 import type { PhotoStorage } from '../lib/photoStorage.ts'
 import { preparePhoto } from '../lib/preparePhoto.ts'
+import type { RatePhoto } from '../lib/vision.ts'
+import { moderatePhoto } from './photoModeration.ts'
 import {
   addProfilePhoto,
   hasProfilePhoto,
@@ -13,17 +16,49 @@ import {
 const photoNotFound = () =>
   new HttpError(404, 'photo_not_found', 'This photo does not exist.')
 
-/** Stores a photo and adds it to the profile of the user. */
+/** Refuses a photo with forbidden content, and one that could not be rated. */
+async function requireAllowedPhoto(
+  ratePhoto: RatePhoto,
+  photo: Buffer,
+  uploadId: string,
+): Promise<void> {
+  logPhotoStep('rating_started', { uploadId })
+  const ratings = await ratePhoto(photo)
+  const result = moderatePhoto(ratings)
+  logPhotoStep('decided', { uploadId, ...ratings, ...result })
+  if (result.status === 'rejected') {
+    throw new HttpError(
+      422,
+      'photo_rejected',
+      'This photo can’t be used in a profile.',
+      result.reasons,
+    )
+  }
+}
+
+/**
+ * Stores a photo and adds it to the profile of the user. Every signed-in user
+ * can load stored photos, so nothing is stored before it is allowed.
+ */
 export async function uploadPhoto(
   storage: PhotoStorage,
+  ratePhoto: RatePhoto,
   userId: string,
   upload: Buffer,
 ): Promise<{ photoId: string; status: ProfileStatus }> {
+  // Only for the log: unrelated to the photo ID and the user.
+  const uploadId = randomUUID().slice(0, 8)
+  logPhotoStep('received', { uploadId, bytes: upload.length })
   const photo = await preparePhoto(upload)
+  logPhotoStep('prepared', { uploadId, bytes: photo.length })
+  await requireAllowedPhoto(ratePhoto, photo, uploadId)
   const photoId = randomUUID()
   await storage.save(photoId, photo)
+  logPhotoStep('stored', { uploadId })
   try {
-    return { photoId, status: await addProfilePhoto(userId, photoId) }
+    const status = await addProfilePhoto(userId, photoId)
+    logPhotoStep('added_to_profile', { uploadId })
+    return { photoId, status }
   } catch (error) {
     // No profile refers to the file, so nobody could ever delete it. If this
     // fails too, the storage has logged it and the first error still counts.

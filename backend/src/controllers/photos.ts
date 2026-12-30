@@ -2,6 +2,7 @@ import type { RequestHandler } from 'express'
 import { z } from 'zod'
 import { HttpError } from '../lib/HttpError.ts'
 import { PHOTO_TYPE, type PhotoStorage } from '../lib/photoStorage.ts'
+import type { RatePhoto } from '../lib/vision.ts'
 import { deleteOwnPhoto, loadPhoto, uploadPhoto } from '../services/photos.ts'
 
 function parsePhotoId(value: unknown): string {
@@ -11,10 +12,12 @@ function parsePhotoId(value: unknown): string {
 }
 
 export const postPhoto =
-  (storage: PhotoStorage): RequestHandler =>
+  (storage: PhotoStorage, ratePhoto: RatePhoto): RequestHandler =>
   async (request, response) => {
     const { uid } = response.locals.user
-    response.status(201).json(await uploadPhoto(storage, uid, request.body))
+    response
+      .status(201)
+      .json(await uploadPhoto(storage, ratePhoto, uid, request.body))
   }
 
 /** For every signed-in user: profiles are there to be seen by others. */

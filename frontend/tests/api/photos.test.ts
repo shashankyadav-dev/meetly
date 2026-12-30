@@ -1,7 +1,9 @@
 import { beforeEach, expect, it, vi } from 'vitest'
+import { ApiError } from '../../src/api/client'
 import {
   deleteProfilePhoto,
   fetchPhoto,
+  getRejectionReasons,
   uploadProfilePhoto,
 } from '../../src/api/photos'
 import { getAuthToken } from '../../src/lib/firebase'
@@ -34,6 +36,24 @@ it('sends the file itself with its type, as the signed-in user', async () => {
 it('refuses an unexpected upload response', async () => {
   fetchMock.mockResolvedValue(Response.json({}))
   await expect(uploadProfilePhoto(photo, signal)).rejects.toThrow('Unexpected')
+})
+
+it('reads why a photo was rejected', async () => {
+  const body = { error: { code: 'photo_rejected', reasons: ['adult', 'racy'] } }
+  fetchMock.mockResolvedValue(Response.json(body, { status: 422 }))
+  const error = await uploadProfilePhoto(photo, signal).catch(
+    (reason: unknown) => reason,
+  )
+  expect(getRejectionReasons(error)).toEqual(['adult', 'racy'])
+})
+
+it('tells a rejection without readable reasons from other failures', () => {
+  expect(getRejectionReasons(new ApiError(422, null))).toEqual([])
+  expect(
+    getRejectionReasons(new ApiError(422, { error: { reasons: [1] } })),
+  ).toEqual([])
+  expect(getRejectionReasons(new ApiError(503, null))).toBeNull()
+  expect(getRejectionReasons(new Error('offline'))).toBeNull()
 })
 
 it('deletes a photo by its ID', async () => {

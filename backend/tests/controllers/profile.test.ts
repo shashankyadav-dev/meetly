@@ -26,6 +26,7 @@ beforeAll(async () => {
     verifyToken: async (token) => ({ uid: token, email: null }),
     generateReply: vi.fn(),
     photoStorage: storage,
+    ratePhoto: vi.fn(),
   }).listen(0)
   await once(server, 'listening')
 })

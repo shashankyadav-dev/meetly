@@ -25,6 +25,7 @@ flowchart LR
   Inputs --> Rest
   Service --> Gemini[Gemini API]
   Profile --> Mongo[(MongoDB)]
+  Rest --> Vision[Cloud Vision API]
   Rest --> Storage[(Firebase Storage)]
 ```
 
@@ -152,7 +153,8 @@ without touching it.
   see nor choose whose profile it changes.
 - The browser supplies the history and could invent earlier replies. That can only affect the user's
   own profile.
-- Messages and profile answers go to Google. Coordinates and photos do not.
+- Messages and profile answers go to Gemini. Coordinates and photos do not. Photos go to Google Cloud
+  Vision instead, only to be checked on upload.
 - Logs contain the status and message of Gemini errors, never the conversation.
 
 ## Extending

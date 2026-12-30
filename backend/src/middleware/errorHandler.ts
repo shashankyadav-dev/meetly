@@ -37,6 +37,7 @@ export const errorHandler: ErrorRequestHandler = (
     next(error)
     return
   }
-  const { status, code, message } = toHttpError(error)
-  response.status(status).json({ error: { code, message } })
+  const { status, code, message, reasons } = toHttpError(error)
+  // JSON leaves out reasons if there are none.
+  response.status(status).json({ error: { code, message, reasons } })
 }

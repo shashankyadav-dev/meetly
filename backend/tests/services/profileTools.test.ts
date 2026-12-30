@@ -568,6 +568,7 @@ async function post(body: object, steps: Step[], token?: string) {
     frontendOrigin: 'http://localhost:5173',
     verifyToken: async (uid) => ({ uid, email: null }),
     photoStorage: createMemoryStorage(),
+    ratePhoto: vi.fn(),
     generateReply: createReplyGenerator({
       model,
       createTools: createProfileTools,

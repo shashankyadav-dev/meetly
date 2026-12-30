@@ -89,7 +89,8 @@ it only after the user has answered the message that showed it.
 
 Coordinates are rounded to about 1 km before they are stored.
 
-Photo files are in Firebase Storage as `photos/<photo ID>`; the profile holds only the IDs.
+Photo files are in Firebase Storage as `photos/<photo ID>`; the profile holds only the IDs. A photo is
+stored only after Cloud Vision has checked it, so a refused photo never gets an ID.
 `updateProfile` refuses photos, because an ID from a client proves nothing. `addProfilePhoto` adds
 the ID of a file that has just been stored, and `removeProfilePhoto` removes one after its file is
 deleted.

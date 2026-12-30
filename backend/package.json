@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.149",
+    "@google-cloud/vision": "^6.3.1",
     "ai": "^7.1.22",
     "cors": "^2.8.6",
     "express": "^5.3.0",
