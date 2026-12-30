@@ -1,0 +1,74 @@
+import { expect, it } from 'vitest'
+import { parseEnv } from '../../src/config/env.ts'
+
+const valid = {
+  FRONTEND_ORIGIN: 'http://localhost:5173',
+  MONGODB_URI: 'mongodb://127.0.0.1:27017/meetly',
+  FIREBASE_PROJECT_ID: 'demo-meetly',
+  FIREBASE_STORAGE_BUCKET: 'demo-meetly.appspot.com',
+  GEMINI_API_KEY: 'key',
+  GEMINI_MODEL: 'gemini-test',
+}
+
+it('reads valid values and defaults the port', () => {
+  expect(parseEnv(valid)).toEqual({
+    port: 3000,
+    frontendOrigin: 'http://localhost:5173',
+    mongodbUri: 'mongodb://127.0.0.1:27017/meetly',
+    firebase: {
+      projectId: 'demo-meetly',
+      storageBucket: 'demo-meetly.appspot.com',
+    },
+    usesAuthEmulator: false,
+    hasStorageCredentials: false,
+    gemini: { apiKey: 'key', model: 'gemini-test' },
+  })
+})
+
+it('drops a trailing slash from the frontend origin', () => {
+  const env = parseEnv({ ...valid, FRONTEND_ORIGIN: 'https://meetly.example/' })
+  expect(env.frontendOrigin).toBe('https://meetly.example')
+})
+
+it('reports every missing variable at once', () => {
+  expect(() => parseEnv({})).toThrow(
+    /FRONTEND_ORIGIN[^]*MONGODB_URI[^]*FIREBASE_PROJECT_ID/,
+  )
+})
+
+it('allows the auth emulator for demo projects only', () => {
+  const emulator = { ...valid, FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9099' }
+  expect(parseEnv(emulator).usesAuthEmulator).toBe(true)
+  expect(() =>
+    parseEnv({ ...emulator, FIREBASE_PROJECT_ID: 'meetly-live' }),
+  ).toThrow('FIREBASE_AUTH_EMULATOR_HOST')
+})
+
+it('allows the storage emulator for demo projects only', () => {
+  const emulator = { ...valid, FIREBASE_STORAGE_EMULATOR_HOST: '127.0.0.1:9199' }
+  expect(parseEnv(emulator).hasStorageCredentials).toBe(true)
+  expect(() =>
+    parseEnv({ ...emulator, FIREBASE_PROJECT_ID: 'meetly-live' }),
+  ).toThrow('FIREBASE_STORAGE_EMULATOR_HOST')
+})
+
+it.each([undefined, '', 'gs://bucket', 'bucket/photos'])(
+  'refuses the storage bucket %j',
+  (bucket) => {
+    expect(() =>
+      parseEnv({ ...valid, FIREBASE_STORAGE_BUCKET: bucket }),
+    ).toThrow('FIREBASE_STORAGE_BUCKET')
+  },
+)
+
+it.each([undefined, '', ' '])('refuses the Gemini API key %j', (apiKey) => {
+  expect(() => parseEnv({ ...valid, GEMINI_API_KEY: apiKey })).toThrow(
+    'GEMINI_API_KEY',
+  )
+})
+
+it('never prints the value of an invalid variable', () => {
+  const parse = () => parseEnv({ ...valid, MONGODB_URI: 'user:hunter2@host' })
+  expect(parse).toThrow('MONGODB_URI')
+  expect(parse).not.toThrow('hunter2')
+})

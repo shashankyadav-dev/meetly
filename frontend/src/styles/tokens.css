@@ -1,0 +1,101 @@
+/*
+ * Design tokens: the single source of truth for visual style.
+ * Tailwind generates utilities from these (--color-ink -> text-ink, bg-ink...).
+ * "initial" removes Tailwind's defaults, so only values defined here exist.
+ * "static" emits every token as a CSS variable, even when no utility uses it.
+ */
+@theme static {
+  /* Colour: brand palette */
+  --color-*: initial;
+  --color-canvas: #f8f7f4;
+  --color-surface: #ffffff;
+  --color-ink: #292a2b;
+  --color-accent: #b77b80;
+  --color-taupe: #a39a91;
+  --color-line: #eae7e2;
+  --color-success: #829486;
+
+  /*
+   * Colour: derived shades. The brand accent, taupe and success are too light
+   * for text (below WCAG AA 4.5:1), so text and filled controls use these.
+   * tokens.test.ts enforces the ratios.
+   */
+  --color-ink-secondary: #746c64;
+  --color-accent-strong: #93565c;
+  --color-accent-hover: #7f484e;
+  --color-accent-soft: #f6eeee;
+  --color-success-strong: #586b5b;
+  --color-success-soft: #eff2ef;
+  --color-danger: #a3443b;
+  --color-danger-hover: #8b372f;
+  --color-danger-soft: #f9eeec;
+  --color-line-control: #968d84;
+
+  /* Typography: titles scale fluidly with the viewport */
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  --text-*: initial;
+  --text-caption: 0.8125rem;
+  --text-caption--line-height: 1.4;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.5;
+  --text-base: 1rem;
+  --text-base--line-height: 1.6;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.45;
+  --text-title: clamp(1.375rem, 1.25rem + 0.6vw, 1.625rem);
+  --text-title--line-height: 1.3;
+  --text-title--letter-spacing: -0.015em;
+  --text-display: clamp(1.875rem, 1.5rem + 1.9vw, 2.75rem);
+  --text-display--line-height: 1.15;
+  --text-display--letter-spacing: -0.025em;
+
+  /* Spacing: 4px base unit (p-4 = 16px) plus fluid layout spacing */
+  --spacing: 0.25rem;
+  --spacing-gutter: max(
+    clamp(1rem, 4vw, 2rem),
+    env(safe-area-inset-left, 0px),
+    env(safe-area-inset-right, 0px)
+  );
+  --spacing-section: clamp(2.5rem, 7vw, 4.5rem);
+
+  /* Safe areas: pages draw under the notch and home indicator, so anything
+     touching the top or bottom screen edge must pad by these. */
+  --spacing-safe-top: env(safe-area-inset-top, 0px);
+  --spacing-safe-bottom: env(safe-area-inset-bottom, 0px);
+
+  /* Sizing: 44px controls meet the touch target guideline */
+  --spacing-control: 2.75rem;
+  --spacing-control-sm: 2.25rem;
+  --container-page: 64rem;
+  --container-dialog: 28rem;
+  --container-chat: 44rem;
+
+  /* Radii */
+  --radius-*: initial;
+  --radius-sm: 10px;
+  --radius-md: 12px;
+  --radius-lg: 14px;
+
+  /* Shadows */
+  --shadow-*: initial;
+  --shadow-sm: 0 1px 2px rgb(41 42 43 / 0.04);
+  --shadow-md: 0 4px 16px rgb(41 42 43 / 0.06);
+  --shadow-lg: 0 16px 48px rgb(41 42 43 / 0.14);
+
+  /* Transitions: defaults used by every transition-* utility */
+  --default-transition-duration: 180ms;
+  --default-transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Animation */
+  --animate-typing: typing 1.4s ease-in-out infinite;
+  @keyframes typing {
+    0%,
+    60%,
+    100% {
+      opacity: 0.3;
+    }
+    30% {
+      opacity: 1;
+    }
+  }
+}

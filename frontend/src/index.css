@@ -1,0 +1,31 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/inter';
+@import './styles/tokens.css';
+
+/* Phones held sideways: too short to stack content. */
+@custom-variant short (@media (max-height: 30rem));
+
+@layer base {
+  body {
+    @apply bg-canvas text-base text-ink antialiased;
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-accent-strong;
+  }
+
+  /* Stop the page scrolling behind an open modal. */
+  :root:has(dialog:modal) {
+    overflow: hidden;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after,
+    ::backdrop {
+      transition-duration: 0.01ms !important;
+      animation-duration: 1.5s !important;
+    }
+  }
+}

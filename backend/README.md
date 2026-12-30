@@ -1,0 +1,136 @@
+# Meetly backend
+
+Node.js, Express, TypeScript, MongoDB with Mongoose. Runs independently of the frontend.
+
+## Setup
+
+Needs Node 22.18 or newer and a running MongoDB.
+
+```bash
+npm install
+cp .env.example .env
+npm run seed
+npm run dev
+```
+
+Set `FIREBASE_PROJECT_ID` in `.env` to the project the frontend uses; with any other value every
+signed-in request gets a 401. To work without a Firebase project, use the
+[local sign-in setup](../README.md#local-sign-in-and-photos). Also set `GEMINI_API_KEY`: the server does not start without it. Then `http://localhost:3000/api/health` should report `ok`.
+
+Photos need the Firebase Storage bucket and a service account key:
+
+1. Set `FIREBASE_STORAGE_BUCKET` to the bucket name in the Firebase console under **Storage**.
+2. Create a key under **Project settings > Service accounts > Generate new private key**. It gives full
+   access to the project, so keep the file outside the repository.
+3. Set `GOOGLE_APPLICATION_CREDENTIALS` to the absolute path of the file and restart.
+
+Without a key everything else works, and photo requests get a 503.
+
+## Scripts
+
+| Script | Purpose |
+| --- | --- |
+| `npm run dev` | Run from source, restarting on changes |
+| `npm run build` | Type-check and compile to `dist/` |
+| `npm start` | Run the compiled server |
+| `npm run seed` | Add missing profile requirements to MongoDB; run it after filling in `.env` |
+| `npm run typecheck` | Type-check only |
+| `npm run lint` | Lint with oxlint |
+| `npm test` | Run tests once. Needs MongoDB on `127.0.0.1:27017` or `MONGODB_TEST_SERVER`; uses temporary databases |
+| `npm run test:watch` | Run tests in watch mode |
+
+## Structure
+
+| Path | Responsibility |
+| --- | --- |
+| `src/server.ts` | Entry point: checks settings, connects to MongoDB, listens, shuts down |
+| `src/app.ts` | Builds the Express app: security headers, CORS, JSON, routes, errors |
+| `src/config` | Environment validation |
+| `src/routes` | Maps URLs to controllers |
+| `src/controllers` | Reads requests and sends responses, no business logic |
+| `src/services` | Business logic |
+| `src/models` | Mongoose models, described in [profile data model](../docs/profile-data-model.md) |
+| `src/schemas` | Zod schemas of profile requirements and answers |
+| `src/seeds` | Initial profile requirements |
+| `src/middleware` | Sign-in check and error responses |
+| `src/lib` | MongoDB, Firebase and Gemini setup, `HttpError`, `parseBody` |
+| `tests` | Tests, in the same folders as the code they cover in `src` |
+
+## API
+
+| Endpoint | Sign-in | Response |
+| --- | --- | --- |
+| `GET /api/health` | No | 200, or 503 when MongoDB is disconnected |
+| `GET /api/me` | Yes | `{ "uid": "...", "email": "..." }` of the signed-in user |
+| `GET /api/profile` | Yes | Own profile status: `isComplete`, `completedAt`, `completed`, `missing`, `invalid`, `missingRequiredFields`, `bio` |
+| `PATCH /api/profile` | Yes | `{ "saved": [], "rejected": [], "status": {} }`. Body: `{ "firstName": "Asha" }`, one or more fields; `null` removes an answer |
+| `PUT /api/profile/bio` | Yes | Own profile status. Body: `{ "text": "..." }`, approved because the user wrote it |
+| `POST /api/profile/bio/approval` | Yes | Own profile status. Body: `{ "text": "..." }`, the suggestion the user has seen; 409 `bio_changed` if there is a newer one |
+| `POST /api/profile/completion` | Yes | Own profile status. Completes the profile if nothing is missing; check `completedAt` |
+| `POST /api/profile/photos` | Yes | 201 with `{ "photoId": "...", "status": {} }`. Body: one JPG, PNG or WebP file itself, up to 10 MB |
+| `DELETE /api/profile/photos/:photoId` | Yes | Own profile status, after deleting an own photo |
+| `GET /api/photos/:photoId` | Yes | The photo as WebP, for every signed-in user |
+| `POST /api/conversation` | Yes | `{ "message": { "role": "assistant", "content": "..." }, "picker": null, "bio": null }`, the next reply from Priya |
+
+`PATCH /api/profile` saves the valid fields even if others are invalid, and answers 200 either way:
+check `rejected`.
+
+Photos cannot be changed with `PATCH /api/profile`. Uploading can also answer 400 `invalid_photo`, 409
+`too_many_photos`, 413, 415 `unsupported_photo_type` and 503 `photo_storage_unavailable`.
+
+`POST /api/conversation` takes `{ "messages": [{ "role": "user", "content": "..." }] }`: the whole
+conversation, oldest first, ending with a `user` message. An empty list
+returns Priya's greeting. `role` is `user` or `assistant`. At most
+100 messages of 4000 characters, and 100 kB in total. Besides 400 and 401 it can answer:
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 422 | `reply_blocked` | Gemini's safety filter refused |
+| 502 | `assistant_unavailable` | Gemini failed or is set up wrongly; the log says why |
+| 503 | `assistant_busy` | Gemini quota reached or Google overloaded; the log says which |
+| 504 | `assistant_timeout` | No reply within 30 seconds |
+
+`picker` is `null`, or asks the client to show a picker or options with the message:
+`{ "field", "label", "inputMethod", "validation" }`, where `inputMethod` is `date_picker`,
+`location_picker`, `photo_upload`, `single_select` or `multi_select`. For the last two,
+`validation.choices` are the options, straight from MongoDB. The client saves the answer first (photos with
+`POST /api/profile/photos`, the rest with `PATCH /api/profile`) and then
+sends a message that says what was picked.
+
+`bio` is `null`, or a suggested bio in the message that waits for a decision:
+`{ "text", "maxLength" }`. The user approves it (`POST /api/profile/bio/approval`), saves an edited
+one (`PUT /api/profile/bio`), or answers Priya in words.
+
+Errors always look like `{ "error": { "code": "not_found", "message": "..." } }`. Throw an
+`HttpError` for messages the client may see; anything else is logged and sent as a plain 500.
+
+## Decisions
+
+- **Protected by default**: routes added after `requireAuth` in `src/routes/index.ts` need a
+  Firebase ID token. The user is in `response.locals.user`.
+- **Priya works on the profile through tools** in `src/services/profileTools.ts`, which call the
+  services in `profile.ts`. They are created for each request with the user ID from the token, so the
+  model cannot choose whose profile it changes. Fields and choices come from MongoDB.
+- **The backend enforces what matters, not the prompt**: location and photos only come from pickers,
+  a bio is suggested only when
+  everything else required is there, answered fields change only if the quoted words are in the latest message, and a bio can be
+  approved only if Priya's previous message showed it.
+- **A second, small Gemini request checks for forgotten pickers** when a reply has none although a
+  detail with a picker is missing. Instructions alone did not make the model open them reliably.
+- **Profile answers go to Google** as part of the prompt. The coordinates of a location do not.
+- **Google accounts only**: valid tokens from other Firebase sign-in methods get a 403.
+- **Conversations are not stored**: the client sends the whole conversation each time, so it could
+  also invent earlier replies. That can only affect the user's own profile.
+- **Gemini errors are logged by status and message only**: the SDK's error objects contain what the
+  user wrote.
+- **The service account key is for photos only**: checking ID tokens needs just the project ID.
+- **Photos go through this API, never directly to Firebase**: `storage.rules` denies all direct access.
+- **Every photo is encoded again** as WebP, at most 2048 pixels wide and high. That proves it is an
+  image and removes metadata, such as where it was taken.
+- **The Auth emulator needs a `demo-` project ID**: with an emulator set, the Firebase SDK accepts
+  unsigned tokens, so the server refuses to start with it on a real project.
+- **Revoked sessions last up to an hour**: ID tokens are checked without asking Firebase whether the
+  account was disabled since. Asking would need a service account key.
+- **Node runs TypeScript directly** and loads `.env` itself, so there is no `tsx` or `dotenv`.
+  Imports therefore end in `.ts`; the build rewrites them to `.js`.
+- **The server exits if MongoDB is unreachable at startup** instead of accepting requests that fail.
