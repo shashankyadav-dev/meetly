@@ -6,6 +6,7 @@ AI-powered personalized dating app. Two applications that install and run separa
 - [backend](backend/README.md): Node.js, Express, TypeScript, MongoDB. `http://localhost:3000/api`
 
 Design documents: [Priya chat](docs/priya-chat.md), [profile data model](docs/profile-data-model.md).
+Hosting: [Render](docs/deployment.md).
 
 ## Local sign-in and photos
 
