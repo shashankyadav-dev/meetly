@@ -7,6 +7,7 @@ import {
   BioReviewCard,
   MessageBubble,
   MessageComposer,
+  ReplyProblemNotice,
   RequestedPicker,
   TypingIndicator,
 } from '../components/chat'
@@ -21,6 +22,7 @@ export function ChatPage() {
     messages,
     isReplying,
     problem,
+    secondsLeft,
     picker: requestedInput,
     bio,
     send,
@@ -31,6 +33,8 @@ export function ChatPage() {
     requestedInput && isOptionsRequest(requestedInput) ? requestedInput : null
   const picker =
     requestedInput && !isOptionsRequest(requestedInput) ? requestedInput : null
+  // Photos cannot be typed, and a message about them is easily taken for one.
+  const isPhotoPicker = picker?.inputMethod === 'photo_upload'
   const [selectedLabels, setSelectedLabels] = useState<string[]>([])
   const [isPickerSaving, setIsPickerSaving] = useState(false)
   const navigate = useNavigate()
@@ -57,15 +61,15 @@ export function ChatPage() {
   const focusLog = () => containerRef.current?.focus({ preventScroll: true })
 
   // Closes the keyboard of a phone, which would cover the picker, unless the
-  // user is already writing something.
+  // user is already writing something. A disabled input would lose the focus.
   useEffect(() => {
     const focused = document.activeElement
     const isWriting =
       focused instanceof HTMLTextAreaElement && focused.value !== ''
-    if (picker && !isWriting) {
+    if (picker && (isPhotoPicker || !isWriting)) {
       containerRef.current?.focus({ preventScroll: true })
     }
-  }, [picker, containerRef])
+  }, [picker, isPhotoPicker, containerRef])
 
   // Priya's tools may have changed the profile.
   useEffect(() => {
@@ -94,6 +98,11 @@ export function ChatPage() {
 
   const sendAnswer = (text: string) => {
     handleSend(text)
+    focusLog()
+  }
+
+  const handleRetry = () => {
+    retry()
     focusLog()
   }
 
@@ -196,24 +205,11 @@ export function ChatPage() {
             )}
 
             {problem && (
-              <div className="mt-4 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-sm text-danger">
-                <p className="flex items-center gap-1.5">
-                  <AlertIcon />
-                  {problem.message}
-                </p>
-                {!problem.isBlocked && (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => {
-                      retry()
-                      focusLog()
-                    }}
-                  >
-                    Try again
-                  </Button>
-                )}
-              </div>
+              <ReplyProblemNotice
+                message={problem.message}
+                secondsLeft={secondsLeft}
+                onRetry={problem.isBlocked ? undefined : handleRetry}
+              />
             )}
           </div>
         </div>
@@ -231,7 +227,8 @@ export function ChatPage() {
             )}
             <MessageComposer
               label="Message Priya"
-              busy={isReplying || isPickerSaving}
+              busy={isReplying || isPickerSaving || secondsLeft > 0}
+              disabledHint={isPhotoPicker ? 'Add a photo or tap Skip' : undefined}
               onSend={handleTyped}
             />
           </div>

@@ -1,53 +1,24 @@
-import { MockLanguageModelV4 } from 'ai/test'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { createReplyGenerator } from '../../src/services/conversation.ts'
 import type { SearchKnowledge } from '../../src/services/knowledge.ts'
 import { withKnowledgeSearch } from '../../src/services/knowledgeTools.ts'
 import { createProfileTools } from '../../src/services/profileTools.ts'
+import { noLimits, permitEverything } from '../helpers/scope.ts'
+import { createScriptedModel, type Step } from '../helpers/scriptedModel.ts'
 import { useTestDatabase } from '../helpers/testDatabase.ts'
-
-type Result = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>
-type Step = [toolName: string, input: Record<string, unknown>][] | string
 
 useTestDatabase()
 beforeEach(() => {
   vi.restoreAllMocks()
 })
 
-const toResult = (step: Step): Result => ({
-  content:
-    typeof step === 'string'
-      ? [{ type: 'text', text: step }]
-      : step.map(([toolName, input], index) => ({
-          type: 'tool-call',
-          toolCallId: `${toolName}-${index}`,
-          toolName,
-          input: JSON.stringify(input),
-        })),
-  finishReason: {
-    unified: typeof step === 'string' ? 'stop' : 'tool-calls',
-    raw: undefined,
-  },
-  usage: {
-    inputTokens: {
-      total: 1,
-      noCache: 1,
-      cacheRead: undefined,
-      cacheWrite: undefined,
-    },
-    outputTokens: { total: 1, text: 1, reasoning: undefined },
-  },
-  warnings: [],
-})
-
 async function ask(question: string, search: SearchKnowledge, steps: Step[]) {
-  const remaining = [...steps]
-  const model = new MockLanguageModelV4({
-    doGenerate: async () => toResult(remaining.shift() ?? 'Done.'),
-  })
+  const model = createScriptedModel(steps)
   const reply = await createReplyGenerator({
     model,
     createTools: withKnowledgeSearch(createProfileTools, search),
+    classifyScope: permitEverything,
+    abuseControl: noLimits,
   })('user-1', [{ role: 'user', content: question }])
   // The last call that got tool results is the one that writes the answer.
   const prompt = JSON.stringify(

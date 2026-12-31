@@ -2,6 +2,7 @@ import { tool, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { HttpError } from '../lib/HttpError.ts'
 import type { FindPlaces } from '../lib/places.ts'
+import { containsWords, toWords } from '../lib/words.ts'
 import { isTooYoung } from '../schemas/profileAnswer.ts'
 import type { ProfileRequirement } from '../schemas/profileRequirement.ts'
 import {
@@ -13,6 +14,7 @@ import {
   type ProfileStatus,
 } from './profile.ts'
 import { choosePlace, describePlace } from './places.ts'
+import { isHarmless } from './scopePolicy.ts'
 import { getActiveRequirements } from './profileRequirements.ts'
 
 /** What the client can show for an answer, and the tool that asks for it. */
@@ -53,7 +55,7 @@ export interface ToolOutcome {
    * Never stored: the next message decides again, from the conversation.
    */
   isPaused: boolean
-  /** The picker came with an unrelated question, which may contain answers. */
+  /** The picker is shown, but the latest message may contain unsaved answers. */
   canStillSave: boolean
   /**
    * Replaces the reply while the user counts as too young. Not stored: it holds
@@ -75,6 +77,8 @@ export interface ProfileToolset {
   createPickerCheck: () => Promise<ToolSet | null>
   /** The message to send instead, if the model stopped in its own words. */
   findStopMessage: (reply: string) => string | null
+  /** A bio the reply asks about without showing it. */
+  findUnshownBio: (reply: string) => Promise<string | null>
   /** The bio the user has to decide on, if the reply shows one. */
   findBioReview: (reply: string) => Promise<BioReview | null>
   /** Whether anything has been saved before this reply. */
@@ -93,6 +97,8 @@ const placeSchema = z
     'Only for the location: the town or city where the user has said they live, anywhere in the conversation, without a full address and with obvious typos corrected. The picker then opens with it. Empty if they have not said it. Never guess.',
   )
 const MAX_PLACE_LENGTH = 100
+
+const placeNameSchema = z.object({ name: z.string(), region: z.string() })
 
 /** Priya would have to make up coordinates or photo IDs. */
 const needsPicker = ({ dataType }: { dataType: string }) =>
@@ -143,6 +149,21 @@ const describeStatus = (status: ProfileStatus) => ({
   bio: status.bio,
 })
 
+/** An answer in words the user knows, such as "Habits: Neither". */
+function describeAnswer({
+  label,
+  value,
+  dataType,
+  validation,
+}: ProfileStatus['completed'][number]): string {
+  const choices = 'choices' in validation ? validation.choices : []
+  const described = describeValue(value, dataType)
+  const values = (Array.isArray(described) ? described : [described]).map(
+    (item) => choices.find((choice) => choice.value === item)?.label ?? item,
+  )
+  return `${label}: ${values.join(', ')}`
+}
+
 /** Models mix up "a" and ["a"], which the validation rightly tells apart. */
 function matchListType(
   requirement: ProfileRequirement | undefined,
@@ -173,13 +194,31 @@ async function runTool<T>(name: string, action: () => Promise<T>) {
 const PAUSED =
   'Not now: this reply stays with the topic of the user. Reply to that only, and ask for this once they are done.'
 
-const toWords = (text: string) =>
-  text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu)?.join(' ') ?? ''
+// Also with typos such as "otional".
+const SKIPS_OPTIONAL =
+  /\bskip\b[^.!?\n]*\b(o\w*t\w*n\w*l\w*|all|everything|(the )?rest)\b|\b(no|without)( more)? o\w*t\w*n\w*l\b/i
+const KEEPS_OPTIONAL = /\b(not|don.?t|never)\s+skip\b/i
 
-/** Whether a text contains the words, ignoring punctuation and line breaks. */
-export function containsWords(text: string, words: string): boolean {
-  const wanted = toWords(words)
-  return wanted !== '' && ` ${toWords(text)} `.includes(` ${wanted} `)
+const skipsAllOptional = (message: string) =>
+  SKIPS_OPTIONAL.test(message) && !KEEPS_OPTIONAL.test(message)
+
+/** Words with which users skip a detail or leave it for later. */
+const PUT_OFF = /\b(skip|later|not now|no|nope|nah|pass|rather not|don.?t want)\b/i
+
+const PHOTO = /\b(photos?|images?|imgs?|pics?|pictures?|selfies?)\b/i
+// Also with typos such as "uploded".
+const ADDS = /\b(up\w*lo\w*d\w*|add(ing|ed)?|send(ing)?|sent|shar(e|ed|ing)|attach(ed|ing)?)\b/i
+const HAS_ADDED = /\b(up\w*lo\w*ded|added|sent|shared|attached|done)\b/i
+const ASKS_OR_REFUSES =
+  /\?|^\s*(how|why|what|where|when|can|could|do|does|is|are|should)\b|\b(not|never|cannot|(can|don|didn|couldn|won).?t)\b/i
+
+/** Whether the user says that they add a photo now, or have just done it. */
+function readPhotoClaim(message: string, lastReply: string) {
+  if (ASKS_OR_REFUSES.test(message) || PUT_OFF.test(message)) return null
+  // "Done" is about photos only if Priya has just asked for them.
+  const isAnswer = PHOTO.test(lastReply) && HAS_ADDED.test(message)
+  if (!isAnswer && !(PHOTO.test(message) && ADDS.test(message))) return null
+  return HAS_ADDED.test(message) ? 'has_added' : 'wants_to_add'
 }
 
 const withoutQuestions = (text: string) => text.replace(/[^.!?\n]*\?/g, ' ')
@@ -199,6 +238,22 @@ const isFiller = (value: unknown, latestMessage: string) =>
   typeof value === 'string' &&
   FILLERS.has(toWords(value)) &&
   toWords(latestMessage) === toWords(value)
+
+/** Starts of the longer words, so that "workin" and "working" match. */
+function toStems(text: string): string[] {
+  const words = toWords(text).split(' ').filter(Boolean)
+  const long = words.filter((word) => word.length >= 4)
+  return (long.length > 0 ? long : words).map((word) => word.slice(0, 4))
+}
+
+/** Whether a text shares a word with what was said, and is not made up. */
+function sharesWords(value: unknown, said: string[]): boolean {
+  if (typeof value !== 'string') return true
+  const known = new Set(
+    said.flatMap((text) => toWords(text).split(' ')).map((word) => word.slice(0, 4)),
+  )
+  return toStems(value).some((stem) => known.has(stem))
+}
 
 /** Whether a date such as 03/04/2001 could be in March or in April. */
 function isAmbiguousDate(text: string): boolean {
@@ -257,6 +312,8 @@ export interface ToolContext {
   latestMessage: string
   /** Everything the user has written in this conversation. */
   userMessages: string[]
+  /** Decided by the scope check: this reply must not turn to the profile. */
+  staysWithMeetly?: boolean
 }
 
 /**
@@ -264,13 +321,38 @@ export interface ToolContext {
  * and is no tool input, so the model can neither see nor choose it.
  */
 export async function createProfileTools(
-  { userId, lastReply, latestMessage, userMessages }: ToolContext,
+  {
+    userId,
+    lastReply,
+    latestMessage,
+    userMessages,
+    staysWithMeetly = false,
+  }: ToolContext,
   /** Without it, every typed place has to be confirmed in the picker. */
   findPlaces: FindPlaces = async () => [],
 ): Promise<ProfileToolset> {
+  const isSkippingOptional = userMessages.some(skipsAllOptional)
+  /** Skipped, unless the latest message brings up this very detail again. */
+  const isSkipped = ({
+    isRequired,
+    label,
+  }: Pick<ProfileRequirement, 'isRequired' | 'label'>) =>
+    isSkippingOptional &&
+    !isRequired &&
+    (PUT_OFF.test(latestMessage) ||
+      !toWords(label)
+        .split(' ')
+        .some((word) => containsWords(latestMessage, word)))
+  /** Priya asks for whatever she sees is missing, so she does not see these. */
+  const withoutSkipped = (status: ProfileStatus): ProfileStatus => ({
+    ...status,
+    missing: status.missing.filter((item) => !isSkipped(item)),
+  })
+  const getStatus = async () => withoutSkipped(await getProfileStatus(userId))
+
   const [requirements, initialStatus] = await Promise.all([
     getActiveRequirements(),
-    getProfileStatus(userId),
+    getStatus(),
   ])
   const findRequirement = (field: string) =>
     requirements.find((requirement) => requirement.field === field)
@@ -281,7 +363,7 @@ export async function createProfileTools(
   const outcome: ToolOutcome = {
     picker: null,
     bioToShow: isReturning ? suggestion : null,
-    isPaused: false,
+    isPaused: staysWithMeetly,
     canStillSave: false,
     stopMessage: null,
   }
@@ -308,6 +390,14 @@ export async function createProfileTools(
     .filter(({ dataType }) => dataType !== 'photos')
     .map(describeRequirement)
 
+  /** Whether the message only names the saved place, as after a pick. */
+  const isPickedPlace = (value: unknown) => {
+    const place = placeNameSchema.safeParse(value)
+    return (
+      place.success && containsWords(describePlace(place.data), latestMessage)
+    )
+  }
+
   /** Null if the search does not work, so that the picker can take over. */
   const lookUpPlace = async (query: string) => {
     try {
@@ -326,7 +416,28 @@ export async function createProfileTools(
     }
   }
 
+  /**
+   * The detail that comes next in the order of the requirements. Null once the
+   * user has put something off: then only Priya can tell what to come back to.
+   */
+  const findNextInOrder = ({ missing, invalid }: ProfileStatus) =>
+    userMessages.some(
+      (message) => PUT_OFF.test(message) && !skipsAllOptional(message),
+    )
+      ? null
+      : ([...invalid, ...missing]
+          .filter(({ dataType }) => dataType !== 'bio')
+          .sort((a, b) => orderOf(a.field) - orderOf(b.field))[0] ?? null)
+  const orderOf = (field: string) =>
+    requirements.findIndex((item) => item.field === field)
+
+  const describeWithNext = (status: ProfileStatus) => {
+    const next = status.isComplete ? null : findNextInOrder(status)
+    return { ...(next && { askNext: next.field }), ...describeStatus(status) }
+  }
+
   let mentionedPlace = ''
+  let hasTriedToSave = false
   const setPlace = (place: string) => {
     mentionedPlace = place.trim().slice(0, MAX_PLACE_LENGTH) || mentionedPlace
     if (mentionedPlace && outcome.picker?.inputMethod === 'location_picker') {
@@ -353,11 +464,18 @@ export async function createProfileTools(
       if (outcome.bioToShow !== null) {
         return { error: 'First let the user decide on the bio.' }
       }
+      if (isSkipped(requirement)) {
+        const status = await getStatus()
+        const next = findNextInOrder(status) ?? status.missing[0]
+        return {
+          error: `Not shown: the user skips all optional details. ${next ? `Go on with: ${next.label}` : 'Ask for none of them'}.`,
+        }
+      }
       const { label, inputMethod } = requirement
       let { validation } = requirement
       if (requirement.dataType === 'photos') {
         // New photos are added to those already in the profile.
-        const { completed, invalid } = await getProfileStatus(userId)
+        const { completed, invalid } = await getStatus()
         const photos = [...completed, ...invalid].find(
           (item) => item.field === field,
         )?.value
@@ -378,7 +496,7 @@ export async function createProfileTools(
       }
       return {
         shown: true,
-        next: 'Write your message now. If the user asked something, answer that completely first. End by asking for this one detail. It is not saved yet.',
+        next: 'Write your message now. If the user asked something, answer that completely first. If they told you something, take it up in a few words. End by asking for this one detail. It is not saved yet.',
       }
     })
 
@@ -387,7 +505,7 @@ export async function createProfileTools(
    * required details are worth that: optional ones would never stop.
    */
   const returnToProfile = async (nextField: string) => {
-    const { missing, invalid } = await getProfileStatus(userId)
+    const { missing, invalid } = await getStatus()
     const needed = [...missing, ...invalid]
     if (!needed.some(({ isRequired }) => isRequired)) {
       outcome.isPaused = true
@@ -434,11 +552,28 @@ export async function createProfileTools(
       )
       .map(({ field }) => field)
     return tool({
-      description: `${description} It saves the answer itself. For the fields: ${fields.join(', ')}`,
+      description: `${description} If the latest message tells anything for the profile, call update_profile before this. It saves the answer itself. For the fields: ${fields.join(', ')}`,
       inputSchema: z.object({ field: z.string(), place: placeSchema }),
-      execute: ({ field, place }) => {
+      execute: async ({ field, place }) => {
         setPlace(place)
-        return showInput(toolName, field)
+        if (!latestMessage && !outcome.isPaused && outcome.bioToShow === null) {
+          const first = findNextInOrder(initialStatus)
+          if (first && first.field !== field) {
+            return {
+              error: `Not shown: ${first.label} comes first. Ask for that.`,
+            }
+          }
+        }
+        const shown = await showInput(toolName, field)
+        const hasNothingToSave =
+          hasTriedToSave || !latestMessage || isHarmless(latestMessage)
+        if ('error' in shown || hasNothingToSave) return shown
+        // Models often ask on without saving, and the answer would be lost.
+        outcome.canStillSave = true
+        return {
+          ...shown,
+          next: `You have not saved anything from the latest message yet. If it contains profile answers, save them all with update_profile first. ${shown.next}`,
+        }
       },
     })
   }
@@ -446,7 +581,7 @@ export async function createProfileTools(
   const tools = {
     pause_onboarding: tool({
       description:
-        'Call this first whenever the latest message is about something other than the profile, also about Meetly. The reason decides whether this one reply stays with that topic or returns to the profile at its end. Do not call it when the user is done with the topic or wants to continue, or for a question about a detail you need. It changes nothing in the profile.',
+        'Call this first whenever the latest message is about something other than the profile, which can only be Meetly or a topic approved in your instructions. The reason decides whether this one reply stays with that topic or returns to the profile at its end. Do not call it when the user is done with the topic or wants to continue, or for a question about a detail you need. It changes nothing in the profile.',
       inputSchema: z.object({
         reason: z
           .enum([
@@ -456,7 +591,7 @@ export async function createProfileTools(
             'new_question',
           ])
           .describe(
-            'new_question: a topic your previous message was not about, also how-to questions with a long answer. asks_for_more: the user asks in their own words for more of what your previous message was about. accepts_offer: the user only agrees to something you offered or suggested, for example with "yes". need_to_ask_back: you cannot answer yet, because the user left out something you need, such as the code they want help with.',
+            'new_question: a topic your previous message was not about. asks_for_more: the user asks in their own words for more of what your previous message was about. accepts_offer: the user only agrees to something you offered or suggested, for example with "yes". need_to_ask_back: you cannot answer yet, because the user left out something you need, such as which part of Meetly they mean.',
           ),
         quote: z
           .string()
@@ -485,7 +620,11 @@ export async function createProfileTools(
           const isFollowUp =
             reason === 'asks_for_more' &&
             containsWords(withoutQuestions(lastReply), quote)
-          if (!isFollowUp && reason !== 'need_to_ask_back') {
+          if (
+            !staysWithMeetly &&
+            !isFollowUp &&
+            reason !== 'need_to_ask_back'
+          ) {
             return returnToProfile(nextField)
           }
           outcome.isPaused = true
@@ -504,7 +643,7 @@ export async function createProfileTools(
       inputSchema: z.object({}),
       execute: () =>
         runTool('get_profile_status', async () =>
-          describeStatus(await getProfileStatus(userId)),
+          describeStatus(await getStatus()),
         ),
     }),
 
@@ -527,10 +666,18 @@ export async function createProfileTools(
             }),
           )
           .min(1),
+        // Saves a whole request compared with a call of its own.
+        nextField: z
+          .string()
+          .default('')
+          .describe(
+            'The missing detail your message will ask for next, in the order of the list. Its picker or options are then shown at once, without another call. Empty if you want to stay with this answer, clear up a contradiction or suggest the bio, if the user has asked something, or if nothing required is missing.',
+          ),
       }),
-      execute: ({ answers }) =>
+      execute: ({ answers, nextField }) =>
         runTool('update_profile', async () => {
-          const { completed } = await getProfileStatus(userId)
+          hasTriedToSave = true
+          const { completed } = await getStatus()
           const updates: Record<string, unknown> = {}
           const refused: { field: string; problem: string }[] = []
           let isPlaceOpen = false
@@ -583,7 +730,8 @@ export async function createProfileTools(
               if (
                 requirement.dataType === 'location' &&
                 typeof value === 'string' &&
-                containsWords(latestMessage, quote)
+                containsWords(latestMessage, quote) &&
+                !isPickedPlace(current?.value)
               ) {
                 setPlace(value)
                 const found = await lookUpPlace(mentionedPlace)
@@ -628,15 +776,35 @@ export async function createProfileTools(
               // undo what has been changed since.
               const problem = `Unchanged, it stays ${currentValue}: the latest message says nothing about it.`
               refused.push({ field, problem })
+            } else if (
+              requirement &&
+              !current &&
+              value !== null &&
+              requirement.dataType !== 'date_of_birth' &&
+              !userMessages.some((message) => containsWords(message, quote))
+            ) {
+              const problem =
+                'Not saved: the user has not written this quote. Never guess an answer. Save only what they have said, with their exact words as the quote.'
+              refused.push({ field, problem })
+            } else if (
+              requirement?.dataType === 'text' &&
+              // The previous message counts for a "yes" to what it suggests.
+              !sharesWords(matchListType(requirement, value), [
+                ...userMessages,
+                lastReply,
+              ])
+            ) {
+              const problem =
+                'Not saved: these are not the words of the user. If they have answered this, save it in their own words. Otherwise ask for it when it fits.'
+              refused.push({ field, problem })
             } else {
               updates[field] = matchListType(requirement, value)
             }
           }
 
-          const { saved, rejected, status } = await updateProfile(
-            userId,
-            updates,
-          )
+          const result = await updateProfile(userId, updates)
+          const { saved, rejected } = result
+          const status = withoutSkipped(result.status)
           if (
             birthRequirement &&
             saved.includes(birthRequirement.field) &&
@@ -649,14 +817,58 @@ export async function createProfileTools(
             outcome.picker = null
           }
           if (savedPlace) mentionedPlace = ''
+          const savedAnswers = status.completed
+            .filter(({ field }) => saved.includes(field))
+            .map(describeAnswer)
+            .join('; ')
+          const isCorrection = completed.some(({ field }) =>
+            saved.includes(field),
+          )
+          const needsUser =
+            isPlaceOpen ||
+            rejected.length > 0 ||
+            refused.some(
+              ({ field }) => !completed.some((item) => item.field === field),
+            )
+          const canMoveOn =
+            saved.length > 0 &&
+            !needsUser &&
+            !status.isComplete &&
+            !outcome.picker &&
+            outcome.stopMessage === null &&
+            !outcome.isPaused
+          const wanted = canMoveOn
+            ? [...result.status.missing, ...status.invalid].find(
+                ({ field, dataType }) => field === nextField && dataType !== 'bio',
+              )
+            : undefined
+          const next =
+            wanted &&
+            (findNextInOrder(status) ??
+              (isSkipped(wanted)
+                ? status.missing.find(({ dataType }) => dataType !== 'bio')
+                : wanted))
+          if (next && isPickerMethod(next.inputMethod)) {
+            await showInput(INPUT_TOOLS[next.inputMethod], next.field)
+          }
+          // Refused, for example while a bio waits for a decision.
+          const isNextRefused =
+            next && isPickerMethod(next.inputMethod) && !outcome.picker
+          const nextLabel =
+            outcome.picker?.label ?? (isNextRefused ? undefined : next?.label)
           // Otherwise Priya asks on, even for what she has just saved.
-          const afterSaving = status.isComplete
+          const afterSaving = nextLabel
+            ? `Then write your message and end by asking for this one detail: ${nextLabel}.`
+            : status.isComplete
             ? 'Nothing required is missing: ask for another detail only if the user has asked to add more, and never for one listed as completed.'
-            : 'Then ask for the next missing detail, not for the location, and make the call named in its askWith before.'
+            : 'Then go on as in a conversation: with the detail named as askNext, or the next one in the list if the user has put that off, making the call named in its askWith before, or with one small follow-up if your instructions allow it here.'
           return {
-            ...(status.isComplete &&
+            ...(saved.length > 0 && {
+              next: `Saved: ${savedAnswers}. React to what it says about the user in your own words, so that they notice if you got it wrong, and do not report it like a form. If the user asked something, answer that first. ${afterSaving}`,
+            }),
+            ...((status.isComplete || isCorrection) &&
               saved.length > 0 && {
-                next: `Say in a few words which detail you saved, by its name: ${saved.map((field) => findRequirement(field)?.label ?? field).join(', ')}. It may be another one than you asked for. ${afterSaving}`,
+                next: `Say in a few words what the profile says now, so that the user can correct it: ${savedAnswers || 'the answer is removed'}. It may be another detail than you asked for. ${afterSaving}`,
               }),
             // First, because it replaces what an earlier result said.
             ...(savedPlace && {
@@ -667,7 +879,8 @@ export async function createProfileTools(
             }),
             saved,
             rejected: [...rejected, ...refused],
-            profile: describeStatus(status),
+            // Of no use once the next question is settled.
+            ...(!nextLabel && { profile: describeWithNext(status) }),
           }
         }),
     }),
@@ -695,19 +908,36 @@ export async function createProfileTools(
     suggest_bio: tool({
       description:
         'Store a bio for the user to decide on, written in the first person from their answers, or their own wording. Needed for every new version, before you show it. Then show it word for word and ask whether to use it. Refused while other required details are missing, unless the user wrote the text.',
-      inputSchema: z.object({ text: z.string() }),
-      execute: ({ text }) =>
+      inputSchema: z.object({
+        // Asked for on its own, because the model otherwise writes a bio that
+        // merges both answers.
+        contradiction: z
+          .string()
+          .nullable()
+          .describe(
+            'Compare the saved answers first, above all why the user dates now with the kind of relationship they want. Two that cannot both be true, such as something casual and dating to get married, go here in a few words. null if there are none, or if the user has already explained in this chat how both fit.',
+          ),
+        text: z.string(),
+      }),
+      execute: ({ contradiction, text }) =>
         runTool('suggest_bio', async () => {
           const isOwnText = containsWords(latestMessage, text)
           if (outcome.isPaused && !isOwnText) return { error: PAUSED }
-          const { missing, invalid } = await getProfileStatus(userId)
+          if (contradiction && !isOwnText) {
+            return {
+              error: `Not possible yet, two answers contradict each other: ${contradiction}. Ask the user which one is right, and write no bio in this reply.`,
+            }
+          }
+          const { missing, invalid } = await getStatus()
           const needed = [...missing, ...invalid].filter(
             ({ isRequired, dataType }) => isRequired && dataType !== 'bio',
           )
           // Without all details, a generated bio would have to make things up.
           if (needed.length > 0 && !isOwnText) {
             const labels = needed.map(({ label }) => label).join(', ')
-            return { error: `Not possible yet. Ask for these first: ${labels}` }
+            return {
+              error: `Not possible yet. Ask for these first: ${labels}. But if the user has already told you one of them, save it with update_profile instead, in their own words.`,
+            }
           }
           const { bio } = await suggestBio(userId, text)
           outcome.bioToShow = bio.suggestion
@@ -721,7 +951,7 @@ export async function createProfileTools(
       inputSchema: z.object({}),
       execute: () =>
         runTool('approve_bio', async () => {
-          const { bio, isComplete } = await getProfileStatus(userId)
+          const { bio, isComplete } = await getStatus()
           // The user can also approve or write it without Priya.
           if (bio.suggestion === null && bio.text !== null) {
             return { bio, isComplete }
@@ -754,14 +984,15 @@ export async function createProfileTools(
     if (outcome.picker || outcome.bioToShow !== null || outcome.isPaused) {
       return null
     }
-    const { missing, invalid } = await getProfileStatus(userId)
-    const describeMissing = (toolName: InputTool) =>
+    const { missing, invalid } = await getStatus()
+    const describeMissing = (toolName: InputTool | null) =>
       JSON.stringify(
         [...missing, ...invalid]
           .filter(
             ({ inputMethod }) =>
-              isPickerMethod(inputMethod) &&
-              INPUT_TOOLS[inputMethod] === toolName,
+              (isPickerMethod(inputMethod)
+                ? INPUT_TOOLS[inputMethod]
+                : null) === toolName,
           )
           .map(({ field, label, description }) => ({
             field,
@@ -786,8 +1017,8 @@ export async function createProfileTools(
         execute: tools.show_options.execute,
       }),
       no_picker: tool({
-        description:
-          'The message asks for something else, or for nothing. Also right when it only chats about another topic, even with a question about it.',
+        // Without them, the model takes the detail that sounds most similar.
+        description: `The message asks for one of these details, which the user types: ${describeMissing(null)}. Also right when it asks for something else or for nothing, or only chats about another topic, even with a question about it. If no detail of the other tools fits exactly, use this.`,
         inputSchema: z.object({}),
         execute: () => ({}),
       }),
@@ -808,8 +1039,15 @@ export async function createProfileTools(
     return createStopMessage(minAge, year && `The year ${year}`)
   }
 
+  const findUnshownBio = async (reply: string) => {
+    const isAskingAboutBio = reply.includes('?') && containsWords(reply, 'bio')
+    if (!isAskingAboutBio || outcome.picker || outcome.isPaused) return null
+    const { suggestion: waiting } = (await getStatus()).bio
+    return waiting !== null && !containsWords(reply, waiting) ? waiting : null
+  }
+
   const findBioReview = async (reply: string) => {
-    const { bio } = await getProfileStatus(userId)
+    const { bio } = await getStatus()
     const requirement = requirements.find(({ dataType }) => dataType === 'bio')
     if (
       outcome.picker ||
@@ -825,15 +1063,51 @@ export async function createProfileTools(
     }
   }
 
+  // Settled before Priya writes, because she tends to believe such a message.
+  const photos = requirements.find(({ dataType }) => dataType === 'photos')
+  const hasPhotos = [...initialStatus.completed, ...initialStatus.invalid].some(
+    ({ field, value }) =>
+      field === photos?.field && Array.isArray(value) && value.length > 0,
+  )
+  const photoClaim = readPhotoClaim(latestMessage, lastReply)
+  const isFalseClaim = photoClaim === 'has_added' && !hasPhotos
+  if (photos && (isFalseClaim || photoClaim === 'wants_to_add')) {
+    await showInput('show_picker', photos.field)
+    // The same message may contain answers.
+    outcome.canStillSave = outcome.picker !== null
+  }
+  const isPhotoPickerOpen =
+    photos !== undefined && outcome.picker?.field === photos.field
+  const photoNote = [
+    ...(isFalseClaim
+      ? [
+          'No photo is saved, whatever the user or earlier messages say. Never write that you got one. Say kindly that it has not arrived.',
+        ]
+      : []),
+    ...(isPhotoPickerOpen
+      ? [
+          'The photo picker is open below your message. Save other answers from the latest message first, if there are any, then ask only to add a photo there.',
+        ]
+      : []),
+  ].join(' ')
+
   return {
     tools,
     outcome,
     createPickerCheck,
     findStopMessage,
+    findUnshownBio,
     findBioReview,
     hasStarted:
       initialStatus.completed.length > 0 || initialStatus.bio.suggestion !== null,
     isComplete: initialStatus.isComplete,
-    profileSummary: JSON.stringify(describeStatus(initialStatus)),
+    profileSummary: JSON.stringify({
+      ...(photoNote && { photoNote }),
+      ...(staysWithMeetly
+        ? // Priya asks for whatever she sees is missing.
+          { completed: describeStatus(initialStatus).completed }
+        : describeWithNext(initialStatus)),
+      ...(isPhotoPickerOpen && { askNext: photos.field }),
+    }),
   }
 }

@@ -1,10 +1,35 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { beforeEach, expect, it, vi } from 'vitest'
-import { fetchProfiles } from '../../src/api/profiles'
+import { fetchPhoto } from '../../src/api/photos'
+import { fetchProfiles, type Profile } from '../../src/api/profiles'
 import { HomePage } from '../../src/pages/HomePage'
 
-vi.mock('../../src/api/profiles', { spy: true })
+vi.mock('../../src/api/profiles')
+vi.mock('../../src/api/photos')
+
+const profiles: Profile[] = [
+  {
+    id: 'user-1',
+    isDemo: false,
+    name: 'Aanya',
+    age: 27,
+    location: 'Mumbai, India',
+    interests: ['Film', 'Books', 'Yoga', 'Chess'],
+    bio: 'Film editor.',
+    photo: { type: 'stored', photoId: 'photo-1' },
+  },
+  {
+    id: 'demo-01',
+    isDemo: true,
+    name: 'Rohan',
+    age: 29,
+    location: 'Bengaluru, India',
+    interests: [],
+    bio: null,
+    photo: { type: 'demo', url: '/demo-profiles/demo-01.svg' },
+  },
+]
 
 const renderPage = () => render(<HomePage />, { wrapper: MemoryRouter })
 const findCard = (name: RegExp) => screen.findByRole('article', { name })
@@ -23,6 +48,9 @@ function drag(card: HTMLElement, x: number, y = 0) {
 beforeEach(() => {
   // jsdom does not implement pointer capture.
   Element.prototype.setPointerCapture = () => {}
+  // Neither does it implement object URLs, so the photo stays in loading.
+  vi.mocked(fetchPhoto).mockReturnValue(new Promise(() => {}))
+  vi.mocked(fetchProfiles).mockResolvedValue(profiles)
 })
 
 it('links to the own profile', async () => {
@@ -34,20 +62,43 @@ it('links to the own profile', async () => {
   expect(await findCard(/Aanya/)).toBeInTheDocument()
 })
 
-it('shows name, age and location for each profile', async () => {
+it('shows the details of each profile', async () => {
   renderPage()
 
   const card = within(await findCard(/Aanya/))
   expect(
-    card.getByRole('heading', { name: 'Aanya Sharma, 27' }),
+    card.getByRole('heading', { name: 'Aanya, 27' }),
   ).toBeInTheDocument()
   expect(card.getByText('Mumbai, India')).toBeInTheDocument()
+  expect(card.getByText('Film editor.')).toBeInTheDocument()
+  expect(
+    within(card.getByRole('list', { name: 'Interests' }))
+      .getAllByRole('listitem')
+      .map((item) => item.textContent),
+  ).toEqual(['Film', 'Books', 'Yoga'])
   expect(screen.getAllByRole('article')).toHaveLength(2)
 })
 
+it('marks demo profiles only, and loads photos of users from the backend', async () => {
+  renderPage()
+
+  const user = await findCard(/Aanya/)
+  const demo = screen.getByRole('article', { name: /Rohan/ })
+  expect(within(user).queryByText('Demo profile')).toBeNull()
+  expect(within(demo).getByText('Demo profile')).toBeInTheDocument()
+  expect(demo.querySelector('img')).toHaveAttribute(
+    'src',
+    '/demo-profiles/demo-01.svg',
+  )
+  expect(fetchPhoto).toHaveBeenCalledExactlyOnceWith(
+    'photo-1',
+    expect.any(AbortSignal),
+  )
+})
+
 it.each([
-  [150, 'You liked Aanya Sharma.'],
-  [-150, 'You unliked Aanya Sharma.'],
+  [150, 'You liked Aanya.'],
+  [-150, 'You unliked Aanya.'],
 ])('decides when dragged by %i px', async (distance, message) => {
   renderPage()
 
@@ -61,7 +112,7 @@ it.each([
 it('gives and withdraws a green flag without leaving the profile', async () => {
   renderPage()
   const button = await screen.findByRole('button', {
-    name: 'Green flag for Aanya Sharma',
+    name: 'Green flag for Aanya',
   })
 
   fireEvent.click(button)

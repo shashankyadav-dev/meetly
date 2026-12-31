@@ -1,5 +1,6 @@
 import { Router } from 'express'
 import { postConversation } from '../controllers/conversation.ts'
+import { showDiscovery } from '../controllers/discovery.ts'
 import { showHealth } from '../controllers/health.ts'
 import { showCurrentUser } from '../controllers/me.ts'
 import { deletePhoto, postPhoto, showPhoto } from '../controllers/photos.ts'
@@ -22,6 +23,8 @@ export interface ApiDependencies {
   generateReply: GenerateReply
   photoStorage: PhotoStorage
   ratePhoto: RatePhoto
+  /** Of a message to Priya, in characters. */
+  maxMessageLength?: number
 }
 
 export function createApiRouter({
@@ -29,6 +32,7 @@ export function createApiRouter({
   generateReply,
   photoStorage,
   ratePhoto,
+  maxMessageLength,
 }: ApiDependencies): Router {
   const router = Router()
 
@@ -48,8 +52,12 @@ export function createApiRouter({
     postPhoto(photoStorage, ratePhoto),
   )
   router.delete('/profile/photos/:photoId', deletePhoto(photoStorage))
+  router.get('/profiles', showDiscovery)
   router.get('/photos/:photoId', showPhoto(photoStorage))
-  router.post('/conversation', postConversation(generateReply))
+  router.post(
+    '/conversation',
+    postConversation(generateReply, maxMessageLength),
+  )
 
   return router
 }

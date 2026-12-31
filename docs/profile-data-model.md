@@ -94,3 +94,9 @@ stored only after Cloud Vision has checked it, so a refused or uncertain photo n
 `updateProfile` refuses photos, because an ID from a client proves nothing. `addProfilePhoto` adds
 the ID of a file that has just been stored, and `removeProfilePhoto` removes one after its file is
 deleted.
+
+## `demoprofiles`
+
+Made-up profiles for Discover, one per `demoId`, which has a unique index. They hold `firstName`,
+`dateOfBirth`, `location` (`name`, `region`), `interests`, `bio` and `createdAt`. Only
+[the seed script](../backend/README.md#demo-profiles) writes them.

@@ -7,6 +7,7 @@ import {
   type PriyaReply,
   type ReplyProblem,
 } from '../api/chat'
+import { useCountdown } from './useCountdown'
 
 const createMessage = (
   sender: ChatMessage['sender'],
@@ -24,8 +25,9 @@ export function useChat() {
   // Set while a reply is awaited. State would be too late to stop a second
   // submission that arrives before the next render.
   const pendingRequest = useRef<AbortController>(null)
-  // Shown, but never sent again: one would get every later request refused.
-  const blockedIds = useRef(new Set<string>())
+  // Shown, but not sent with later messages: one would get those refused too.
+  const leftOutIds = useRef(new Set<string>())
+  const { secondsLeft, start: startCountdown } = useCountdown()
 
   const requestReply = useCallback(async (history: ChatMessage[]) => {
     const request = new AbortController()
@@ -36,7 +38,7 @@ export function useChat() {
     setBio(null)
 
     try {
-      const sendable = history.filter(({ id }) => !blockedIds.current.has(id))
+      const sendable = history.filter(({ id }) => !leftOutIds.current.has(id))
       const reply = await requestPriyaReply(sendable, request.signal)
       if (request.signal.aborted) return
       setMessages([...history, createMessage('priya', reply.text)])
@@ -47,14 +49,15 @@ export function useChat() {
       console.error('Could not get a reply from Priya', error)
       const replyProblem = getReplyProblem(error)
       const lastMessage = history.at(-1)
-      if (replyProblem.isBlocked && lastMessage) {
-        blockedIds.current.add(lastMessage.id)
+      if (replyProblem.isLeftOut && lastMessage) {
+        leftOutIds.current.add(lastMessage.id)
       }
       setProblem(replyProblem)
+      startCountdown(replyProblem.retryAfterSeconds)
     }
     pendingRequest.current = null
     setIsReplying(false)
-  }, [])
+  }, [startCountdown])
 
   useEffect(() => {
     // Deferred, because in development React mounts twice and every greeting
@@ -66,10 +69,14 @@ export function useChat() {
     }
   }, [requestReply])
 
+  const isWaiting = secondsLeft > 0
+
   /** Returns whether the message was accepted. */
   const send = (text: string): boolean => {
     const trimmedText = text.trim()
-    if (!trimmedText || isReplying || pendingRequest.current) return false
+    if (!trimmedText || isReplying || isWaiting || pendingRequest.current) {
+      return false
+    }
 
     const history = [...messages, createMessage('user', trimmedText)]
     setMessages(history)
@@ -78,10 +85,25 @@ export function useChat() {
   }
 
   const retry = () => {
-    if (!pendingRequest.current) void requestReply(messages)
+    if (isWaiting || pendingRequest.current) return
+    // The user wants this one sent, whatever it was refused for.
+    const lastMessage = messages.at(-1)
+    if (lastMessage) leftOutIds.current.delete(lastMessage.id)
+    void requestReply(messages)
   }
 
   const closeBio = () => setBio(null)
 
-  return { messages, isReplying, problem, picker, bio, send, retry, closeBio }
+  return {
+    messages,
+    isReplying,
+    problem,
+    /** Until Priya can be asked again. Nothing is sent before. */
+    secondsLeft,
+    picker,
+    bio,
+    send,
+    retry,
+    closeBio,
+  }
 }

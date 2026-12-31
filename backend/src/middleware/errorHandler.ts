@@ -37,7 +37,13 @@ export const errorHandler: ErrorRequestHandler = (
     next(error)
     return
   }
-  const { status, code, message, reasons } = toHttpError(error)
-  // JSON leaves out reasons if there are none.
-  response.status(status).json({ error: { code, message, reasons } })
+  const { status, code, message, reasons, retryAfterSeconds } =
+    toHttpError(error)
+  if (retryAfterSeconds !== undefined) {
+    response.set('Retry-After', String(retryAfterSeconds))
+  }
+  // JSON leaves out what is undefined.
+  response
+    .status(status)
+    .json({ error: { code, message, reasons, retryAfterSeconds } })
 }

@@ -144,6 +144,34 @@ export async function getProfileStatus(userId: string): Promise<ProfileStatus> {
   return evaluateProfile(requirements, profile)
 }
 
+export interface CompletedProfile {
+  /** Not the user ID, which must not reach other users. */
+  id: string
+  completed: ProfileStatus['completed']
+}
+
+/** Profiles of everyone else that are complete now, latest first. */
+export async function listCompletedProfiles(
+  excludedUserId: string,
+  limit: number,
+): Promise<CompletedProfile[]> {
+  const [requirements, profiles] = await Promise.all([
+    getActiveRequirements(),
+    UserProfileModel.find({
+      firebaseUid: { $ne: excludedUserId },
+      completedAt: { $ne: null },
+    })
+      .sort({ completedAt: -1 })
+      .limit(limit)
+      .lean(),
+  ])
+  return profiles.flatMap((profile) => {
+    // `isComplete` in the database may be older than the requirements.
+    const { completedAt, completed } = evaluateProfile(requirements, profile)
+    return completedAt ? [{ id: String(profile._id), completed }] : []
+  })
+}
+
 /** Whether every active required requirement has a valid answer. */
 export async function checkProfileCompletion(userId: string): Promise<boolean> {
   const [requirements, profile] = await Promise.all([

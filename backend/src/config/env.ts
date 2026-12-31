@@ -1,6 +1,15 @@
 import { z } from 'zod'
 import type { FirebaseConfig } from '../lib/firebase.ts'
 import type { GeminiConfig } from '../lib/gemini.ts'
+import type { AbuseLimits } from '../services/abuseControl.ts'
+import {
+  ADJACENT_TOPIC_NAMES,
+  type AdjacentTopic,
+} from '../services/scopePolicy.ts'
+
+/** An empty value counts as 0, which is refused rather than used as a limit. */
+const wholeNumber = (max: number, defaultValue: number) =>
+  z.coerce.number().int().min(1).max(max).default(defaultValue)
 
 const envSchema = z
   .object({
@@ -24,6 +33,23 @@ const envSchema = z
     GEMINI_MODEL: z.string().trim().min(1),
     // An empty value counts as 0, which would let every passage through.
     KNOWLEDGE_MIN_SIMILARITY: z.coerce.number().gt(0).max(1).default(0.58),
+    PRIYA_ALLOWED_TOPICS: z
+      .string()
+      .default('')
+      .transform((names) =>
+        names
+          .split(',')
+          .map((name) => name.trim())
+          .filter(Boolean),
+      )
+      .pipe(z.array(z.enum(ADJACENT_TOPIC_NAMES))),
+    AI_REQUESTS_PER_MINUTE: wholeNumber(1000, 20),
+    AI_REQUESTS_PER_DAY: wholeNumber(100_000, 200),
+    AI_MAX_CONSECUTIVE_UNRELATED: wholeNumber(1000, 5),
+    AI_MAX_UNRELATED_PER_DAY: wholeNumber(100_000, 10),
+    AI_COOLDOWN_MINUTES: wholeNumber(24 * 60, 15),
+    AI_MAX_MESSAGE_LENGTH: wholeNumber(20_000, 4000),
+    AI_TIMEOUT_SECONDS: wholeNumber(120, 30),
   })
   .refine(
     (env) =>
@@ -56,6 +82,14 @@ export interface AppEnv {
   hasGoogleCredentials: boolean
   gemini: GeminiConfig
   knowledgeMinSimilarity: number
+  /** Topics beyond Meetly that Priya may talk about. */
+  allowedTopics: AdjacentTopic[]
+  /** What Priya may cost. */
+  ai: {
+    limits: AbuseLimits
+    maxMessageLength: number
+    timeoutMs: number
+  }
 }
 
 /** Validates raw environment values, reporting every problem at once. */
@@ -84,5 +118,17 @@ export function parseEnv(source: NodeJS.ProcessEnv): AppEnv {
     hasGoogleCredentials: Boolean(data.GOOGLE_APPLICATION_CREDENTIALS),
     gemini: { apiKey: data.GEMINI_API_KEY, model: data.GEMINI_MODEL },
     knowledgeMinSimilarity: data.KNOWLEDGE_MIN_SIMILARITY,
+    allowedTopics: data.PRIYA_ALLOWED_TOPICS,
+    ai: {
+      limits: {
+        requestsPerMinute: data.AI_REQUESTS_PER_MINUTE,
+        requestsPerDay: data.AI_REQUESTS_PER_DAY,
+        consecutiveUnrelated: data.AI_MAX_CONSECUTIVE_UNRELATED,
+        unrelatedPerDay: data.AI_MAX_UNRELATED_PER_DAY,
+        cooldownMs: data.AI_COOLDOWN_MINUTES * 60_000,
+      },
+      maxMessageLength: data.AI_MAX_MESSAGE_LENGTH,
+      timeoutMs: data.AI_TIMEOUT_SECONDS * 1000,
+    },
   }
 }

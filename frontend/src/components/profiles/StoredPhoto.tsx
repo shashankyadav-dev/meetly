@@ -15,6 +15,8 @@ export function StoredPhoto({ photoId, alt }: StoredPhotoProps) {
       <img
         src={state.url}
         alt={alt}
+        // Otherwise dragging the image would interrupt a swipe.
+        draggable={false}
         onError={reportBroken}
         className="size-full object-cover"
       />

@@ -16,57 +16,24 @@ import {
   suggestBio,
   updateProfile,
 } from '../../src/services/profile.ts'
-import {
-  containsWords,
-  createProfileTools,
-} from '../../src/services/profileTools.ts'
+import { createProfileTools } from '../../src/services/profileTools.ts'
+import { containsWords } from '../../src/lib/words.ts'
 import type { FindPlaces } from '../../src/lib/places.ts'
 import { requiredAnswers, saveRequiredAnswers } from '../helpers/profileAnswers.ts'
 import { createMemoryStorage } from '../helpers/memoryStorage.ts'
+import { noLimits, permitEverything } from '../helpers/scope.ts'
+import {
+  createScriptedModel,
+  toResult,
+  type Call,
+  type Step,
+} from '../helpers/scriptedModel.ts'
 import { useTestDatabase } from '../helpers/testDatabase.ts'
-
-type Result = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>
-type Call = [toolName: string, input: Record<string, unknown>]
-/** One model step: tool calls, or the text that ends the reply. */
-type Step = Call[] | string
 
 useTestDatabase()
 beforeEach(() => {
   vi.restoreAllMocks()
 })
-
-const toResult = (step: Step): Result => ({
-  content:
-    typeof step === 'string'
-      ? [{ type: 'text', text: step }]
-      : step.map(([toolName, input], index) => ({
-          type: 'tool-call',
-          toolCallId: `${toolName}-${index}`,
-          toolName,
-          input: JSON.stringify(input),
-        })),
-  finishReason: {
-    unified: typeof step === 'string' ? 'stop' : 'tool-calls',
-    raw: undefined,
-  },
-  usage: {
-    inputTokens: {
-      total: 1,
-      noCache: 1,
-      cacheRead: undefined,
-      cacheWrite: undefined,
-    },
-    outputTokens: { total: 1, text: 1, reasoning: undefined },
-  },
-  warnings: [],
-})
-
-function createModel(steps: Step[]) {
-  const remaining = [...steps]
-  return new MockLanguageModelV4({
-    doGenerate: async () => toResult(remaining.shift() ?? 'Done.'),
-  })
-}
 
 /** Lets the scripted model answer, with the real tools and database. */
 async function talk(
@@ -79,7 +46,7 @@ async function talk(
     findPlaces,
   }: { userId?: string; lastReply?: string; findPlaces?: FindPlaces } = {},
 ) {
-  const model = createModel(steps)
+  const model = createScriptedModel(steps)
   const messages: ConversationMessage[] = [
     ...(lastReply ? [{ role: 'assistant' as const, content: lastReply }] : []),
     ...(latest === null ? [] : [{ role: 'user' as const, content: latest }]),
@@ -87,6 +54,8 @@ async function talk(
   const reply = await createReplyGenerator({
     model,
     createTools: (context) => createProfileTools(context, findPlaces),
+    classifyScope: permitEverything,
+    abuseControl: noLimits,
   })(userId, messages)
   // Each prompt repeats the earlier results. The picker check has none.
   const toolResults = (
@@ -463,15 +432,15 @@ it('returns to the profile after each of several unrelated questions', async () 
     { lastReply: first.reply.text },
   )
   expect(second.reply.picker).toMatchObject({ field: 'gender' })
-  const [instructions] = second.model.doGenerateCalls[0]?.prompt ?? []
-  expect(JSON.stringify(instructions)).toContain('1996-04-12')
+  const [, profile] = second.model.doGenerateCalls[0]?.prompt ?? []
+  expect(JSON.stringify(profile)).toContain('1996-04-12')
   expect(await getAnswers()).toEqual({ dateOfBirth: '1996-04-12' })
 })
 
-it('keeps the layout of a programming example, and adds the picker', async () => {
+it('keeps the layout of a longer answer, and adds the picker', async () => {
   const text =
-    'boolean isPrime(int n) {\n  for (int i = 2; i * i <= n; i++)\n    if (n % i == 0) return false;\n  return n > 1;\n}\n\nWe can explore more Java later. When were you born?'
-  const { reply } = await talk('Show me a prime number program in Java', [
+    'It works like this:\n  1. You complete your profile.\n  2. You both like each other.\n\nThen you can write. When were you born?'
+  const { reply } = await talk('How does messaging work, step by step?', [
     text,
     [['show_picker', { field: 'dateOfBirth' }]],
   ])
@@ -587,7 +556,7 @@ it('asks for nothing in later steps of a paused reply', async () => {
     [PAUSE],
     [
       ['show_options', { field: 'interests' }],
-      ['suggest_bio', { text: BIO }],
+      ['suggest_bio', { contradiction: null, text: BIO }],
     ],
     'Canberra.',
   ])
@@ -649,8 +618,8 @@ it.each(['Thanks!', "That's enough", 'Continue with my profile'])(
       { lastReply: 'Canberra.' },
     )
     expect(reply.picker).toMatchObject({ field: 'gender' })
-    const [instructions] = model.doGenerateCalls[0]?.prompt ?? []
-    expect(JSON.stringify(instructions)).toContain('1996-04-12')
+    const [, profile] = model.doGenerateCalls[0]?.prompt ?? []
+    expect(JSON.stringify(profile)).toContain('1996-04-12')
   },
 )
 
@@ -671,6 +640,7 @@ it('keeps a waiting bio through another topic, and shows it again', async () => 
 })
 
 it('does not pause before the user has said anything', async () => {
+  await updateProfile('user-1', { firstName: 'Asha' })
   const { reply, toolResults } = await talk(null, [
     [PAUSE],
     [['show_picker', { field: 'dateOfBirth' }]],
@@ -776,6 +746,8 @@ it('keeps the message when the check for a forgotten picker fails', async () => 
   const reply = await createReplyGenerator({
     model: new MockLanguageModelV4({ doGenerate }),
     createTools: createProfileTools,
+    classifyScope: permitEverything,
+    abuseControl: noLimits,
   })('user-1', [{ role: 'user', content: 'Hi' }])
   expect(reply).toEqual({
     text: 'When were you born?',
@@ -1036,8 +1008,10 @@ it('returns to the location once the user has named a place, unless they put it 
   ]
   const generateReply = (contents: string[]) =>
     createReplyGenerator({
-      model: createModel([[pause], 'Here you go.']),
+      model: createScriptedModel([[pause], 'Here you go.']),
       createTools: createProfileTools,
+      classifyScope: permitEverything,
+      abuseControl: noLimits,
     })(
       'user-1',
       contents.flatMap((content, index) => [
@@ -1115,7 +1089,7 @@ const BIO = 'I hike, and I play chess.'
 it('shows a suggested bio even if the model leaves it out', async () => {
   await saveRequiredAnswers('user-1')
   const { reply } = await talk('Write my bio', [
-    [['suggest_bio', { text: BIO }]],
+    [['suggest_bio', { contradiction: null, text: BIO }]],
     'What do you think?',
   ])
   expect(reply.text).toBe(`What do you think?\n\n${BIO}`)
@@ -1146,7 +1120,7 @@ it('refuses to approve a bio in the reply that suggests it', async () => {
     'Use it',
     [
       [
-        ['suggest_bio', { text: BIO }],
+        ['suggest_bio', { contradiction: null, text: BIO }],
         ['approve_bio', {}],
       ],
       'Is it good?',
@@ -1171,11 +1145,11 @@ it('gives the model the saved answers to write the bio from', async () => {
   await saveRequiredAnswers('user-1')
   await updateProfile('user-1', { profession: 'Nurse' })
   const { model, reply } = await talk('Write my bio', [
-    [['suggest_bio', { text: BIO }]],
+    [['suggest_bio', { contradiction: null, text: BIO }]],
     `How about: ${BIO}`,
   ])
-  const [instructions] = model.doGenerateCalls[0]?.prompt ?? []
-  expect(JSON.stringify(instructions)).toMatch(/Nurse.*photo/)
+  const [, profile] = model.doGenerateCalls[0]?.prompt ?? []
+  expect(JSON.stringify(profile)).toMatch(/Nurse.*photo/)
   expect(reply.bio).toEqual({ text: BIO, maxLength: 500 })
   expect(reply.picker).toBeNull()
 })
@@ -1184,7 +1158,7 @@ it('suggests no bio before every other required detail is there', async () => {
   const { photos: _photos, ...answers } = requiredAnswers
   await updateProfile('user-1', answers)
   const { reply, toolResults } = await talk('Write my bio', [
-    [['suggest_bio', { text: BIO }]],
+    [['suggest_bio', { contradiction: null, text: BIO }]],
     'Photos first.',
   ])
   expect(toolResults).toContain('Ask for these first: Profile photos')
@@ -1194,7 +1168,7 @@ it('suggests no bio before every other required detail is there', async () => {
 
 it('takes a bio the user wrote at any time, but still asks for approval', async () => {
   const { reply } = await talk(`My bio is: ${BIO}`, [
-    [['suggest_bio', { text: BIO }]],
+    [['suggest_bio', { contradiction: null, text: BIO }]],
     'Use this?',
   ])
   expect(reply.bio?.text).toBe(BIO)
@@ -1206,7 +1180,7 @@ it('replaces the suggestion when the user wants another bio', async () => {
   await suggestBio('user-1', BIO)
   const { reply } = await talk(
     'Please suggest a different bio',
-    [[['suggest_bio', { text: 'Chess first, hills later.' }]], 'And this?'],
+    [[['suggest_bio', { contradiction: null, text: 'Chess first, hills later.' }]], 'And this?'],
     { lastReply: BIO },
   )
   expect(reply.bio?.text).toBe('Chess first, hills later.')
@@ -1232,7 +1206,7 @@ it('introduces Priya once, and welcomes back who has started', async () => {
   await updateProfile('user-1', { firstName: 'Asha' })
   const later = await talk(null, ['Welcome back.'])
   const getOpening = ({ model }: typeof first) =>
-    JSON.stringify(model.doGenerateCalls[0]?.prompt[1])
+    JSON.stringify(model.doGenerateCalls[0]?.prompt[2])
   expect(getOpening(first)).toContain('introduce yourself')
   expect(getOpening(later)).toContain('just came back')
 })
@@ -1260,7 +1234,7 @@ it('compares words without punctuation, and never parts of words', () => {
 
 /** Sends a message through the whole API, with a scripted model. */
 async function post(body: object, steps: Step[], token?: string) {
-  const model = createModel(steps)
+  const model = createScriptedModel(steps)
   const server = createApp({
     frontendOrigin: 'http://localhost:5173',
     verifyToken: async (uid) => ({ uid, email: null }),
@@ -1269,6 +1243,8 @@ async function post(body: object, steps: Step[], token?: string) {
     generateReply: createReplyGenerator({
       model,
       createTools: createProfileTools,
+      classifyScope: permitEverything,
+      abuseControl: noLimits,
     }),
   }).listen(0)
   await once(server, 'listening')
@@ -1369,7 +1345,7 @@ it('shows optional choices when a user with a complete profile wants them', asyn
   expect(reply.picker).toMatchObject({ field: 'foodPreference' })
 })
 
-it('names the detail it saved in a complete profile', async () => {
+it('names the detail and value it saved in a complete profile', async () => {
   await saveRequiredAnswers('user-1')
   await saveBio('user-1', 'I like the sea.')
   const { toolResults } = await talk(
@@ -1378,7 +1354,7 @@ it('names the detail it saved in a complete profile', async () => {
     { lastReply: 'What is your profession?' },
   )
   expect(await getAnswers()).toMatchObject({ education: 'doctorate' })
-  expect(toolResults).toContain('by its name: Education')
+  expect(toolResults).toContain('correct it: Education: Doctorate')
   expect(toolResults).toContain('Nothing required is missing')
 })
 
@@ -1389,4 +1365,387 @@ it('welcomes a user with a complete profile without asking for more', async () =
   expect(JSON.stringify(model.doGenerateCalls[0]?.prompt)).toContain(
     'my profile is complete',
   )
+})
+
+it('tells the picker check about details without a picker, so it takes no other', async () => {
+  await updateProfile('user-1', { firstName: 'Asha' })
+  const { model } = await talk('Hi', [
+    'Why are you looking to date right now?',
+    [['no_picker', {}]],
+  ])
+  const check = model.doGenerateCalls[1]?.tools ?? []
+  const describe = (name: string) =>
+    JSON.stringify(check.find((item) => item.name === name))
+  expect(describe('no_picker')).toContain('whyDateNow')
+  // Only what is still missing.
+  expect(describe('no_picker')).not.toContain('firstName')
+  expect(describe('show_options')).not.toContain('whyDateNow')
+})
+
+it('names the new value of a corrected answer, as the user knows it', async () => {
+  await updateProfile('user-1', { drinkingAndSmoking: 'both' })
+  const { toolResults } = await talk('sorry, only soft drinks', [
+    [save(['drinkingAndSmoking', 'neither', 'only soft drinks'])],
+    'Okay.',
+    [['no_picker', {}]],
+  ])
+  expect(toolResults).toContain('Drinking and smoking habits: Neither')
+})
+
+it('shows a waiting bio when Priya asks about it without showing it', async () => {
+  await saveRequiredAnswers('user-1')
+  await suggestBio('user-1', 'I hike.')
+  const ask = 'How does the bio look to you now?'
+  const { reply } = await talk('bro im gen z', [ask], {
+    lastReply: 'How about this? I hike.',
+  })
+  expect(reply.text).toBe(`${ask}\n\nI hike.`)
+  expect(reply.bio).toMatchObject({ text: 'I hike.' })
+
+  const other = await talk('thanks', ['Any time.'])
+  expect(other.reply).toMatchObject({ text: 'Any time.', bio: null })
+})
+
+it('suggests no bio while two answers contradict each other', async () => {
+  await saveRequiredAnswers('user-1')
+  const contradiction = 'something casual, but dating to get married'
+  const { reply, toolResults } = await talk('skip the rest', [
+    [['suggest_bio', { contradiction, text: BIO }]],
+    'Are you after something casual, or marriage?',
+    [['no_picker', {}]],
+  ])
+  expect(toolResults).toContain('Ask the user which one is right')
+  expect(reply.bio).toBeNull()
+  expect((await getProfileStatus('user-1')).bio.suggestion).toBeNull()
+})
+
+it('gives the value of a first answer too, for when Priya confirms it', async () => {
+  const { toolResults } = await talk('I drink but never smoke', [
+    [save(['drinkingAndSmoking', 'drinks_only', 'I drink but never smoke'])],
+    'Saved.',
+    [['no_picker', {}]],
+  ])
+  expect(toolResults).toContain('Drinking and smoking habits: Drinks only')
+})
+
+it.each([
+  ['a quote the user never wrote', 'I feel ready', 'I feel ready'],
+  ['words that are not from the user', 'ready to find someone special', 'Pune'],
+])('does not save a first answer with %s', async (_case, value, quote) => {
+  const { toolResults } = await talk(
+    'Pune',
+    [[save(['whyDateNow', value, quote])], 'Okay.', [['no_picker', {}]]],
+    { lastReply: 'Where are you based?' },
+  )
+  expect(await getAnswers()).not.toHaveProperty('whyDateNow')
+  expect(toolResults).toContain('Not saved')
+})
+
+it.each([
+  ['tired of only workin', 'Tired of only working', 'Why now?'],
+  ['yes', 'Friends are getting married', 'Because your friends are getting married?'],
+])('saves a reason given as "%s"', async (message, value, lastReply) => {
+  await talk(
+    message,
+    [[save(['whyDateNow', value, message])], 'Okay.', [['no_picker', {}]]],
+    { lastReply },
+  )
+  expect(await getAnswers()).toMatchObject({ whyDateNow: value })
+})
+
+it('still saves an answer after options for the next detail are shown', async () => {
+  const { reply, toolResults, model } = await talk(
+    'I finally have time for someone',
+    [
+      [['show_options', { field: 'gender' }]],
+      [save(['whyDateNow', 'I finally have time for someone', 'finally have time'])],
+      'Time is a good start. How do you identify?',
+    ],
+    { lastReply: 'What brings you here now?' },
+  )
+  expect(await getAnswers()).toHaveProperty('whyDateNow')
+  expect(reply.picker).toMatchObject({ field: 'gender' })
+  expect(toolResults).toContain('not saved anything from the latest message')
+  // Another detail would not match the buttons.
+  expect(toolResults).toContain('end by asking for this one detail: Gender')
+  const names = model.doGenerateCalls[1]?.tools?.map(({ name }) => name)
+  expect(names).toContain('update_profile')
+  expect(names).not.toContain('show_options')
+})
+
+it('does not look up a place again that the user has just picked', async () => {
+  const kochi = { name: 'Kochi', region: 'Kerala, India', latitude: 9.9, longitude: 76.3 }
+  await updateProfile('user-1', { location: kochi })
+  const findPlaces = vi.fn<FindPlaces>(async () => [])
+  const { reply } = await talk(
+    'Kochi, Kerala, India',
+    [[save(['location', 'Kochi', 'Kochi'])], 'Lovely.', [['no_picker', {}]]],
+    { lastReply: 'Please choose Kochi in the picker.', findPlaces },
+  )
+  expect(findPlaces).not.toHaveBeenCalled()
+  expect(reply.picker).toBeNull()
+})
+
+/** Saves and names the detail Priya asks for next, in one call. */
+const saveAndAsk = (
+  nextField: string,
+  ...answers: [field: string, value: unknown, quote: string][]
+): Call => {
+  const [name, input] = save(...answers)
+  return [name, { ...input, nextField }]
+}
+
+it('saves an answer and shows the next options in one request', async () => {
+  await updateProfile('user-1', { dateOfBirth: '1996-04-12' })
+  const { reply, model, toolResults } = await talk('I am Asha', [
+    [saveAndAsk('gender', ['firstName', 'Asha', 'Asha'])],
+    'Nice to meet you, Asha. How do you identify?',
+  ])
+  expect(await getAnswers()).toEqual({
+    firstName: 'Asha',
+    dateOfBirth: '1996-04-12',
+  })
+  expect(reply.picker).toMatchObject({ field: 'gender' })
+  expect(toolResults).toContain('end by asking for this one detail: Gender')
+  // Only the message is left to write, so nothing else is sent along.
+  expect(model.doGenerateCalls).toHaveLength(2)
+  expect(model.doGenerateCalls[1]?.tools ?? []).toEqual([])
+  expect(toolResults).not.toContain('"missing"')
+})
+
+it('asks for a typed detail next without showing anything', async () => {
+  await updateProfile('user-1', {
+    dateOfBirth: '1996-04-12',
+    gender: 'woman',
+    partnerGenderPreference: ['men'],
+    location: { name: 'Kochi', region: 'India', latitude: 9.9, longitude: 76.3 },
+  })
+  const { reply, toolResults } = await talk('I am Asha', [
+    [saveAndAsk('whyDateNow', ['firstName', 'Asha', 'Asha'])],
+    'What makes you want to date now?',
+    [['no_picker', {}]],
+  ])
+  expect(toolResults).toContain('end by asking for this one detail: Why date now')
+  expect(reply.picker).toBeNull()
+})
+
+it('does not move on while an answer still needs the user', async () => {
+  const { reply } = await talk('Asha, and I am a robot', [
+    [
+      saveAndAsk(
+        'relationshipIntention',
+        ['firstName', 'Asha', 'Asha'],
+        ['gender', ['a', 'b'], 'I am a robot'],
+      ),
+    ],
+    'How would you describe your gender?',
+    [['no_picker', {}]],
+  ])
+  expect(await getAnswers()).toEqual({ firstName: 'Asha' })
+  expect(reply.picker).toBeNull()
+})
+
+it.each(['firstName', 'gender', 'nonsense', 'bio'])(
+  'does not ask for "%s" next if that makes no sense',
+  async (nextField) => {
+    await updateProfile('user-1', { gender: 'woman' })
+    const { reply, toolResults } = await talk('I am Asha', [
+      [saveAndAsk(nextField, ['firstName', 'Asha', 'Asha'])],
+      'Nice to meet you.',
+      [['no_picker', {}]],
+    ])
+    expect(reply.picker).toBeNull()
+    expect(toolResults).not.toContain('asking for this one detail')
+  },
+)
+
+it('sends the same instructions whatever the profile contains', async () => {
+  const getPrompt = async () =>
+    (await talk('Hello Priya', ['Hi.', [['no_picker', {}]]])).model
+      .doGenerateCalls[0]?.prompt
+  const before = await getPrompt()
+  await updateProfile('user-1', { firstName: 'Asha' })
+  const after = await getPrompt()
+  // Otherwise Gemini could not reuse what it has read before.
+  expect(after?.[0]).toEqual(before?.[0])
+  expect(JSON.stringify(after?.[1])).toContain('Asha')
+})
+
+it('keeps to the order of the details, also if Priya wants another one', async () => {
+  const { reply, toolResults } = await talk('I am Asha', [
+    [saveAndAsk('photos', ['firstName', 'Asha', 'Asha'])],
+    'When were you born?',
+  ])
+  expect(reply.picker).toMatchObject({ field: 'dateOfBirth' })
+  expect(toolResults).toContain('asking for this one detail: Date of birth')
+})
+
+it('leaves the order once the user puts a detail off', async () => {
+  const { reply } = await talk('Skip that. I am Asha', [
+    [saveAndAsk('gender', ['firstName', 'Asha', 'Asha'])],
+    'How do you identify?',
+  ])
+  expect(reply.picker).toMatchObject({ field: 'gender' })
+})
+
+it('opens with the first missing detail', async () => {
+  const { reply, model, toolResults } = await talk(null, [
+    [['show_options', { field: 'gender' }]],
+    'Hi, I am Priya. What should I call you?',
+    [['no_picker', {}]],
+  ])
+  expect(JSON.stringify(model.doGenerateCalls[0]?.prompt[1])).toMatch(
+    /askNext[\\":]+firstName/,
+  )
+  expect(toolResults).toContain('First name comes first')
+  expect(reply.picker).toBeNull()
+})
+
+const NOT_SAVED = 'No photo is saved'
+const getProfileMessage = ({ model }: Awaited<ReturnType<typeof talk>>) =>
+  JSON.stringify(model.doGenerateCalls[0]?.prompt[1])
+
+it.each([
+  ['uploded 1 image', 'When were you born?'],
+  ['I added 1 photo', 'When were you born?'],
+  ['done', 'Please add a photo to your profile.'],
+])('does not believe "%s" when no photo is saved', async (message, lastReply) => {
+  const result = await talk(message, ['It has not arrived yet.'], { lastReply })
+  expect(getProfileMessage(result)).toContain(NOT_SAVED)
+  expect(result.reply.picker).toMatchObject({ field: 'photos' })
+})
+
+it('opens the photo picker for who wants to start with it, and still saves', async () => {
+  const { reply, toolResults } = await talk(
+    'shashank and i will upload my image first',
+    [
+      [saveAndAsk('dateOfBirth', ['firstName', 'Shashank', 'shashank'])],
+      'Sure, Shashank, add it here.',
+    ],
+    { lastReply: "What's your first name?" },
+  )
+  expect(await getAnswers()).toEqual({ firstName: 'Shashank' })
+  expect(reply.picker).toMatchObject({ field: 'photos' })
+  expect(toolResults).toContain('asking for this one detail: Profile photos')
+})
+
+it('goes on after a photo that is really saved', async () => {
+  await addProfilePhoto('user-1', 'photo-1')
+  const result = await talk('I added 1 photo', [
+    'Got it. What should I call you?',
+    [['no_picker', {}]],
+  ])
+  expect(getProfileMessage(result)).not.toContain(NOT_SAVED)
+  expect(result.reply.picker).toBeNull()
+})
+
+it.each([
+  'Why should I upload a photo?',
+  'I will upload a photo later',
+  "I can't upload my photo",
+  'I like taking pictures',
+])('opens no photo picker for "%s"', async (message) => {
+  const { reply } = await talk(message, ['Okay.', [['no_picker', {}]]])
+  expect(reply.picker).toBeNull()
+})
+
+const upToOptional = {
+  firstName: 'Asha',
+  dateOfBirth: '1996-04-12',
+  location: { name: 'Kochi', region: 'India', latitude: 9.9, longitude: 76.3 },
+  whyDateNow: 'I feel ready',
+  relationshipIntention: 'long_term',
+}
+
+it.each(['photos', 'interests', 'foodPreference'])(
+  'saves all answers and asks for no optional detail after "skip all otional", also for %s',
+  async (nextField) => {
+    await updateProfile('user-1', upToOptional)
+    const { reply, toolResults } = await talk(
+      'i am man and like to date women and skip all otional question',
+      [
+        [
+          saveAndAsk(
+            nextField,
+            ['gender', 'Man', 'i am man'],
+            ['partnerGenderPreference', ['Women'], 'like to date women'],
+          ),
+        ],
+        'Do you drink or smoke?',
+      ],
+    )
+    expect(await getAnswers()).toMatchObject({
+      gender: 'man',
+      partnerGenderPreference: ['women'],
+    })
+    expect(reply.picker).toMatchObject({ field: 'drinkingAndSmoking' })
+    expect(toolResults).not.toContain('interests')
+  },
+)
+
+/** Talks on after the user has skipped all optional details. */
+async function talkAfterSkipping(latest: string, steps: Step[]) {
+  const model = createScriptedModel(steps)
+  const reply = await createReplyGenerator({
+    model,
+    createTools: createProfileTools,
+    classifyScope: permitEverything,
+    abuseControl: noLimits,
+  })('user-1', [
+    { role: 'user', content: 'Skip all optional questions' },
+    { role: 'assistant', content: 'Sure.' },
+    { role: 'user', content: latest },
+  ])
+  return { reply, model }
+}
+
+it('remembers later in the chat that optional details are skipped', async () => {
+  await updateProfile('user-1', { ...upToOptional, gender: 'woman' })
+  const { reply, model } = await talkAfterSkipping('okay go on', [
+    [['show_options', { field: 'interests' }]],
+    [['show_options', { field: 'partnerGenderPreference' }]],
+    'Who would you like to meet?',
+  ])
+  expect(reply.picker).toMatchObject({ field: 'partnerGenderPreference' })
+  const profile = JSON.stringify(model.doGenerateCalls[0]?.prompt[1])
+  expect(profile).toMatch(/askNext[\\":]+partnerGenderPreference/)
+  expect(profile).not.toMatch(/field[\\":]+(interests|foodPreference|education)/)
+  expect(JSON.stringify(model.doGenerateCalls[1]?.prompt)).toContain(
+    'skips all optional details',
+  )
+})
+
+it('still shows a skipped detail that the user brings up again', async () => {
+  await updateProfile('user-1', upToOptional)
+  const { reply } = await talkAfterSkipping('I want to add my education', [
+    [['show_options', { field: 'education' }]],
+    'What did you study?',
+  ])
+  expect(reply.picker).toMatchObject({ field: 'education' })
+})
+
+it('takes "skip" and "don\'t skip" for what they are', async () => {
+  await updateProfile('user-1', { ...upToOptional, gender: 'man' })
+  for (const message of ['skip', "don't skip the optional questions"]) {
+    const { reply } = await talk(message, [
+      [['show_options', { field: 'interests' }]],
+      'What do you enjoy?',
+    ])
+    expect(reply.picker).toMatchObject({ field: 'interests' })
+  }
+})
+
+it('goes on to the bio when only optional details are left to skip', async () => {
+  await saveRequiredAnswers('user-1')
+  await updateProfile('user-1', { whyDateNow: null })
+  const { toolResults } = await talk(
+    'I feel ready. I said not now, skip all optional. No more',
+    [
+      [saveAndAsk('interests', ['whyDateNow', 'I feel ready', 'I feel ready'])],
+      'Let me write your bio.',
+      [['no_picker', {}]],
+    ],
+  )
+  expect(toolResults).toContain('"saved":["whyDateNow"]')
+  expect(toolResults).not.toContain('asking for this one detail')
 })

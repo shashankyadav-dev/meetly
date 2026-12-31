@@ -23,7 +23,30 @@ it('reads valid values and defaults the port', () => {
     hasGoogleCredentials: false,
     gemini: { apiKey: 'key', model: 'gemini-test' },
     knowledgeMinSimilarity: 0.58,
+    allowedTopics: [],
+    ai: {
+      limits: {
+        requestsPerMinute: 20,
+        requestsPerDay: 200,
+        consecutiveUnrelated: 5,
+        unrelatedPerDay: 10,
+        cooldownMs: 900_000,
+      },
+      maxMessageLength: 4000,
+      timeoutMs: 30_000,
+    },
   })
+})
+
+it('allows only known topics beyond Meetly', () => {
+  const withTopics = (topics: string) =>
+    parseEnv({ ...valid, PRIYA_ALLOWED_TOPICS: topics }).allowedTopics
+  expect(withTopics('')).toEqual([])
+  expect(withTopics('date_places, dating_advice')).toEqual([
+    'date_places',
+    'dating_advice',
+  ])
+  expect(() => withTopics('date_places,java')).toThrow('PRIYA_ALLOWED_TOPICS')
 })
 
 it('drops a trailing slash from the frontend origin', () => {
@@ -88,4 +111,20 @@ it('never prints the value of an invalid variable', () => {
   const parse = () => parseEnv({ ...valid, MONGODB_URI: 'user:hunter2@host' })
   expect(parse).toThrow('MONGODB_URI')
   expect(parse).not.toThrow('hunter2')
+})
+
+it('reads the limits for Priya, and never takes an empty value for zero', () => {
+  const { ai } = parseEnv({
+    ...valid,
+    AI_REQUESTS_PER_MINUTE: '5',
+    AI_COOLDOWN_MINUTES: '1',
+    AI_TIMEOUT_SECONDS: '10',
+  })
+  expect(ai).toMatchObject({
+    limits: { requestsPerMinute: 5, cooldownMs: 60_000 },
+    timeoutMs: 10_000,
+  })
+  expect(() => parseEnv({ ...valid, AI_REQUESTS_PER_DAY: '' })).toThrow(
+    'AI_REQUESTS_PER_DAY',
+  )
 })

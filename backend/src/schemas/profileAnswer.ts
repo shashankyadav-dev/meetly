@@ -11,7 +11,7 @@ const textSchema = (maxLength: number) =>
   z.string().trim().min(1).max(maxLength)
 
 /** Whole years since an ISO date, by the UTC calendar. */
-function getAge(isoDate: string): number {
+export function getAge(isoDate: string): number {
   const today = new Date().toISOString().slice(0, 10)
   const years = Number(today.slice(0, 4)) - Number(isoDate.slice(0, 4))
   const hadBirthday = today.slice(5) >= isoDate.slice(5)

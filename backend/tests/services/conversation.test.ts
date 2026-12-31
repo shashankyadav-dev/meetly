@@ -2,6 +2,7 @@ import { APICallError } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { createReplyGenerator } from '../../src/services/conversation.ts'
+import { noLimits, permitEverything } from '../helpers/scope.ts'
 
 type Generate = MockLanguageModelV4['doGenerate']
 type Result = Awaited<ReturnType<Generate>>
@@ -45,6 +46,7 @@ const createTools = async () => ({
   },
   createPickerCheck: async () => null,
   findStopMessage: () => null,
+  findUnshownBio: async () => null,
   findBioReview: async () => null,
   hasStarted: false,
   isComplete: false,
@@ -54,6 +56,8 @@ const replyWith = (doGenerate: Generate, timeoutMs?: number) =>
   createReplyGenerator({
     model: new MockLanguageModelV4({ doGenerate }),
     createTools,
+    classifyScope: permitEverything,
+    abuseControl: noLimits,
     timeoutMs,
   })('user-1', messages)
 
@@ -66,7 +70,12 @@ it('sends the instructions and the whole conversation to the model', async () =>
   const model = new MockLanguageModelV4({
     doGenerate: async () => result('Tell me more.'),
   })
-  const reply = await createReplyGenerator({ model, createTools })('user-1', [
+  const reply = await createReplyGenerator({
+    model,
+    createTools,
+    classifyScope: permitEverything,
+    abuseControl: noLimits,
+  })('user-1', [
     { role: 'user', content: 'Hi' },
     { role: 'assistant', content: 'Hello!' },
     { role: 'user', content: 'I like hiking' },
@@ -79,6 +88,10 @@ it('sends the instructions and the whole conversation to the model', async () =>
   })
   expect(model.doGenerateCalls[0]?.prompt).toMatchObject([
     { role: 'system', content: expect.stringContaining('You are Priya') },
+    {
+      role: 'user',
+      content: [{ text: expect.stringContaining('current profile') }],
+    },
     { role: 'user', content: [{ text: 'Hi' }] },
     { role: 'assistant', content: [{ text: 'Hello!' }] },
     { role: 'user', content: [{ text: 'I like hiking' }] },
@@ -89,7 +102,16 @@ it('opens the conversation for Priya to greet the user', async () => {
   const model = new MockLanguageModelV4({
     doGenerate: async () => result('Hi, I’m Priya.'),
   })
-  const generateReply = createReplyGenerator({ model, createTools })
+  const generateReply = createReplyGenerator({
+    model,
+    createTools,
+    classifyScope: permitEverything,
+    abuseControl: noLimits,
+  })
+  const profile = {
+    role: 'user',
+    content: [{ text: expect.stringContaining('current profile') }],
+  }
   const opening = {
     role: 'user',
     content: [{ text: expect.stringContaining('Greet me') }],
@@ -100,8 +122,8 @@ it('opens the conversation for Priya to greet the user', async () => {
 
   const prompts = model.doGenerateCalls.map(({ prompt }) => prompt.slice(1))
   expect(prompts).toMatchObject([
-    [opening],
-    [opening, { role: 'assistant' }, { role: 'user' }],
+    [profile, opening],
+    [profile, opening, { role: 'assistant' }, { role: 'user' }],
   ])
 })
 

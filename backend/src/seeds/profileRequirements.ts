@@ -70,7 +70,8 @@ const requirements: WithoutDefaults<ProfileRequirementInput>[] = [
   {
     field: 'whyDateNow',
     label: 'Why date now',
-    description: 'Why the user wants to date now, in their own words.',
+    description:
+      'The reason: what makes the user want to date at this point in their life, in their own words. Not what kind of relationship they want.',
     dataType: 'text',
     isRequired: true,
     validation: { maxLength: 500 },
@@ -79,7 +80,8 @@ const requirements: WithoutDefaults<ProfileRequirementInput>[] = [
   {
     field: 'relationshipIntention',
     label: 'Relationship intention',
-    description: 'What kind of relationship the user is hoping to find.',
+    description:
+      'The goal: what kind of relationship the user is hoping to find. Not why they date now.',
     dataType: 'choice',
     isRequired: true,
     validation: {
@@ -118,7 +120,8 @@ const requirements: WithoutDefaults<ProfileRequirementInput>[] = [
   {
     field: 'drinkingAndSmoking',
     label: 'Drinking and smoking habits',
-    description: 'Whether the user drinks, smokes, does both or neither.',
+    description:
+      'Whether the user drinks alcohol, smokes tobacco, does both or neither. Soft drinks do not count as drinking.',
     dataType: 'choice',
     isRequired: true,
     validation: {

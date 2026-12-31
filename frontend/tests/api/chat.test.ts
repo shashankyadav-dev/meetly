@@ -122,14 +122,52 @@ it('refuses an unexpected response', async () => {
   await expect(requestPriyaReply([], signal)).rejects.toThrow('Unexpected')
 })
 
+const refusal = (status: number, code: string, retryAfterSeconds?: unknown) =>
+  new ApiError(status, {
+    error: { code, message: 'RAW BACKEND TEXT', retryAfterSeconds },
+  })
+
 it.each([
   [new ApiError(422, null), /differently/, true],
   [new ApiError(503, null), /busy/, false],
+  [refusal(503, 'assistant_busy'), /busy/, false],
+  [refusal(503, 'usage_check_unavailable'), /isn’t available/, false],
   [new ApiError(504, null), /too long/, false],
+  [refusal(504, 'assistant_timeout'), /too long/, false],
+  [refusal(500, 'internal_error'), /couldn’t reply/, false],
+  [refusal(429, 'something_new'), /couldn’t reply/, false],
+  [new ApiError(429, '<html>'), /couldn’t reply/, false],
   [new TypeError('offline'), /couldn’t reply/, false],
 ])('explains %s', (error, text, isBlocked) => {
   expect(getReplyProblem(error)).toEqual({
     message: expect.stringMatching(text),
     isBlocked,
+    isLeftOut: isBlocked,
+    retryAfterSeconds: 0,
   })
 })
+
+it.each([
+  ['rate_limited', /too quickly/, false],
+  ['daily_budget_reached', /today’s limit/, false],
+  ['assistant_cooldown', /short break/, true],
+])('explains the limit %s with the time to wait', (code, text, isLeftOut) => {
+  const problem = getReplyProblem(refusal(429, code, 42))
+  expect(problem).toEqual({
+    message: expect.stringMatching(text),
+    isBlocked: false,
+    isLeftOut,
+    retryAfterSeconds: 42,
+  })
+  expect(problem.message).not.toContain('RAW')
+})
+
+it.each([undefined, null, '60', -5, Number.NaN, 1e12])(
+  'does not wait for an unusable time: %s',
+  (seconds) => {
+    const { retryAfterSeconds } = getReplyProblem(
+      refusal(429, 'rate_limited', seconds),
+    )
+    expect(retryAfterSeconds).toBe(0)
+  },
+)

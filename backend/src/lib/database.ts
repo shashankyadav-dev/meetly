@@ -10,5 +10,13 @@ export async function connectDatabase(uri: string): Promise<void> {
 
 export const disconnectDatabase = (): Promise<void> => mongoose.disconnect()
 
+/**
+ * Throws if there is no connection. Mongoose would otherwise wait 10 seconds for
+ * one, which is too long for somebody waiting for a reply.
+ */
+export function requireDatabase(): void {
+  if (!isDatabaseConnected()) throw new Error('No database connection')
+}
+
 export const isDatabaseConnected = (): boolean =>
   mongoose.connection.readyState === mongoose.ConnectionStates.connected

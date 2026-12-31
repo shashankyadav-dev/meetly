@@ -425,6 +425,38 @@ it('uploads the chosen photos in order before telling Priya', async () => {
   expect(getTexts(1)).toEqual([greeting, 'I added 2 photos'])
 })
 
+it('turns typing off while photos are asked for, until they are skipped', async () => {
+  await openChat(photoPicker)
+  expect(getInput()).toBeDisabled()
+  expect(getInput()).toHaveAttribute('placeholder', 'Add a photo or tap Skip')
+
+  requestReply.mockResolvedValueOnce(reply('No problem.'))
+  fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
+  expect(await screen.findByText('No problem.')).toBeInTheDocument()
+  expect(getTexts(1)?.at(-1)).toBe('Not now')
+  expect(getInput()).toBeEnabled()
+})
+
+it('keeps a draft and moves the focus when typing is turned off', async () => {
+  await openChat(null)
+  let answer: (value: PriyaReply) => void = () => {}
+  requestReply.mockReturnValueOnce(
+    new Promise((resolve) => {
+      answer = resolve
+    }),
+  )
+  fireEvent.change(getInput(), { target: { value: 'I am Asha' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send message' }))
+  getInput().focus()
+  fireEvent.change(getInput(), { target: { value: 'My draft' } })
+  answer(reply('Please add a photo.', photoPicker))
+
+  expect(await screen.findByText('Please add a photo.')).toBeInTheDocument()
+  expect(getInput()).toBeDisabled()
+  expect(getInput()).toHaveValue('My draft')
+  expect(screen.getByRole('log')).toHaveFocus()
+})
+
 it('continues a failed upload without storing photos twice', async () => {
   await openChat(photoPicker)
   uploadPhoto.mockResolvedValueOnce('id-a')

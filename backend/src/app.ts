@@ -15,7 +15,7 @@ export function createApp({
   const app = express()
 
   app.use(helmet())
-  app.use(cors({ origin: frontendOrigin }))
+  app.use(cors({ origin: frontendOrigin, exposedHeaders: ['Retry-After'] }))
   app.use(express.json())
 
   app.use('/api', createApiRouter(dependencies))

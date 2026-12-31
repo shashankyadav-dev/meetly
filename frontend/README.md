@@ -94,10 +94,14 @@ from `src/components/ui`.
 - **Priya can ask for a picker** (`picker` in the reply). `RequestedPicker` shows it and the text input
   is off until it is answered or skipped. The answer is saved first, and only then does Priya hear of
   it. Photos are uploaded one by one, so trying again continues where an upload failed.
-- **Messages refused by the safety filter stay visible but are not sent again**, because they would get
-  every later request refused too.
-- **Profiles are samples** in `src/api/profiles.ts` with illustrated portraits. Likes, unlikes
-  and green flags are not saved.
+- **Messages refused by the safety filter or a cooldown stay visible but are not sent along with later
+  ones**, because they would get those refused too. After a cooldown, "Try again" still sends one.
+- **Limits of the backend (429) show the time left** (`useCountdown`). Until then nothing is sent and there
+  is no "Try again", but typing works. `getReplyProblem` chooses the text by error code; texts of the
+  API are never shown.
+- **Discover shows other users and demo profiles** from `GET /api/profiles`. Demo profiles carry a
+  badge, and their portraits are in `public/demo-profiles`, drawn by the backend's
+  [seed script](../backend/README.md#demo-profiles). Likes, unlikes and green flags are not saved.
 - **`LocationPicker` takes its search as a prop** and `PhotoUpload` only returns files, so the
   components stay independent of whichever place and storage services are chosen.
 - **Maps use public OpenStreetMap servers**: tiles in `PlaceMap.tsx`, search in `src/api/places.ts`.

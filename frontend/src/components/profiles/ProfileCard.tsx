@@ -4,10 +4,13 @@ import { useSwipe, type SwipeDirection } from '../../hooks/useSwipe'
 import { cn } from '../../lib/cn'
 import { Badge, Button } from '../ui'
 import { CloseIcon, FlagIcon, HeartIcon, PinIcon } from '../ui/icons'
+import { StoredPhoto } from './StoredPhoto'
 
 const EXIT_DURATION_MS = 260
 /** Drag distance at which the Like or Unlike label is fully visible. */
 const LABEL_DISTANCE_PX = 100
+/** Keeps the photo the largest part of the card. */
+const MAX_INTERESTS = 3
 
 interface ProfileCardProps {
   profile: Profile
@@ -45,12 +48,27 @@ export function ProfileCard({ profile, onDecide }: ProfileCardProps) {
       style={{ transform: `translateX(${position}) rotate(${lean}deg)` }}
     >
       <div className="relative min-h-0 flex-1 bg-canvas">
-        <img
-          src={profile.photoUrl}
-          alt=""
-          draggable={false}
-          className="absolute inset-0 size-full object-cover"
-        />
+        <div className="absolute inset-0">
+          {profile.photo.type === 'stored' ? (
+            <StoredPhoto
+              photoId={profile.photo.photoId}
+              alt={`Photo of ${profile.name}`}
+            />
+          ) : (
+            <img
+              src={profile.photo.url}
+              alt=""
+              loading="lazy"
+              draggable={false}
+              className="size-full object-cover"
+            />
+          )}
+        </div>
+        {profile.isDemo && (
+          <span className="absolute bottom-3 left-3 flex">
+            <Badge className="bg-surface">Demo profile</Badge>
+          </span>
+        )}
         {offset !== 0 && (
           <span
             aria-hidden="true"
@@ -105,6 +123,24 @@ export function ProfileCard({ profile, onDecide }: ProfileCardProps) {
           <PinIcon />
           {profile.location}
         </p>
+        {/* On phones held sideways the photo needs the space. */}
+        {profile.bio && (
+          <p className="mt-2 line-clamp-3 text-sm wrap-anywhere short:hidden">
+            {profile.bio}
+          </p>
+        )}
+        {profile.interests.length > 0 && (
+          <ul
+            aria-label="Interests"
+            className="mt-3 flex flex-wrap gap-1.5 short:hidden"
+          >
+            {profile.interests.slice(0, MAX_INTERESTS).map((interest) => (
+              <li key={interest} className="flex min-w-0">
+                <Badge className="wrap-anywhere">{interest}</Badge>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </article>
   )

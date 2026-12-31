@@ -14,6 +14,8 @@ interface MessageComposerProps {
   label: string
   /** Blocks sending, but not typing. */
   busy?: boolean
+  /** Turns typing off and says what to do instead. The draft is kept. */
+  disabledHint?: string
   /** Returns whether the message was accepted; the draft is kept if not. */
   onSend: (text: string) => boolean
 }
@@ -21,9 +23,11 @@ interface MessageComposerProps {
 export function MessageComposer({
   label,
   busy = false,
+  disabledHint,
   onSend,
 }: MessageComposerProps) {
   const [draft, setDraft] = useState('')
+  const isDisabled = disabledHint !== undefined
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
   const handleSubmit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -54,16 +58,17 @@ export function MessageComposer({
         maxLength={MAX_MESSAGE_LENGTH}
         enterKeyHint="send"
         aria-label={label}
-        placeholder={label}
+        placeholder={disabledHint ?? label}
+        disabled={isDisabled}
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={handleKeyDown}
-        className="field-sizing-content max-h-36 min-h-control min-w-0 flex-1 resize-none bg-transparent px-2.5 py-2.5 text-base outline-none placeholder:text-ink-secondary"
+        className="field-sizing-content max-h-36 min-h-control min-w-0 flex-1 resize-none bg-transparent px-2.5 py-2.5 text-base outline-none placeholder:text-ink-secondary disabled:cursor-not-allowed"
       />
       <Button
         type="submit"
         size="icon"
         aria-label="Send message"
-        disabled={busy || !draft.trim()}
+        disabled={busy || isDisabled || !draft.trim()}
       >
         <SendIcon />
       </Button>

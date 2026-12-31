@@ -166,19 +166,62 @@ export interface ReplyProblem {
   message: string
   /** The message itself was refused, so sending it again cannot help. */
   isBlocked: boolean
+  /** Later messages must not bring this one along. */
+  isLeftOut: boolean
+  /** Asking again before cannot work. 0 if there is nothing to wait for. */
+  retryAfterSeconds: number
 }
 
-const messagesByStatus: Record<number, string> = {
-  401: 'Your session isn’t accepted. Sign out and in again.',
-  422: 'Priya can’t reply to that. Try saying it differently.',
-  503: 'Priya is busy right now.',
-  504: 'Priya took too long to reply.',
+// By the error code of the API. Its own texts are never shown.
+const messagesByCode = new Map([
+  ['rate_limited', 'You’re sending messages too quickly.'],
+  [
+    'daily_budget_reached',
+    'You’ve reached today’s limit for messages to Priya.',
+  ],
+  [
+    'assistant_cooldown',
+    'Priya is taking a short break. She’s here for questions about Meetly and your profile.',
+  ],
+  ['usage_check_unavailable', 'Priya isn’t available right now.'],
+])
+
+// For the other codes, and for responses without one.
+const messagesByStatus = new Map([
+  [401, 'Your session isn’t accepted. Sign out and in again.'],
+  [422, 'Priya can’t reply to that. Try saying it differently.'],
+  [503, 'Priya is busy right now.'],
+  [504, 'Priya took too long to reply.'],
+])
+
+const MAX_WAIT_SECONDS = 24 * 60 * 60
+
+function parseError(body: unknown) {
+  const error = isRecord(body) && isRecord(body.error) ? body.error : {}
+  const { code, retryAfterSeconds: wait } = error
+  const isUsable =
+    typeof wait === 'number' && wait > 0 && wait <= MAX_WAIT_SECONDS
+  return {
+    code: typeof code === 'string' ? code : '',
+    retryAfterSeconds: isUsable ? Math.ceil(wait) : 0,
+  }
 }
 
 export function getReplyProblem(error: unknown): ReplyProblem {
   const status = error instanceof ApiError ? error.status : 0
+  const { code, retryAfterSeconds } = parseError(
+    error instanceof ApiError ? error.body : null,
+  )
+  const isBlocked = status === 422
   return {
-    message: messagesByStatus[status] ?? 'Priya couldn’t reply.',
-    isBlocked: status === 422,
+    message:
+      messagesByCode.get(code) ??
+      messagesByStatus.get(status) ??
+      'Priya couldn’t reply.',
+    isBlocked,
+    // A cooldown starts with an unrelated message, which would make the next
+    // one count as unrelated too.
+    isLeftOut: isBlocked || code === 'assistant_cooldown',
+    retryAfterSeconds,
   }
 }

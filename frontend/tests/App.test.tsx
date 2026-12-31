@@ -10,6 +10,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { fetchAccount } from '../src/api/account'
 import { fetchProfileStatus } from '../src/api/profile'
 import { fetchProfileDetails } from '../src/api/profileDetails'
+import { fetchProfiles } from '../src/api/profiles'
 import { requestPriyaReply } from '../src/api/chat'
 import App from '../src/App'
 
@@ -23,6 +24,7 @@ vi.mock('../src/api/photos', () => ({
 }))
 vi.mock('../src/api/profileDetails', () => ({ fetchProfileDetails: vi.fn() }))
 vi.mock('../src/api/profile')
+vi.mock('../src/api/profiles')
 vi.mock('../src/lib/firebase', () => ({
   auth: { currentUser: null },
   getAuthToken: vi.fn(),
@@ -66,6 +68,18 @@ beforeEach(() => {
     isComplete: true,
     isCompleted: true,
   })
+  vi.mocked(fetchProfiles).mockResolvedValue([
+    {
+      id: 'demo-01',
+      isDemo: true,
+      name: 'Aanya',
+      age: 27,
+      location: 'Mumbai, India',
+      interests: [],
+      bio: null,
+      photo: { type: 'demo', url: '/demo-profiles/demo-01.svg' },
+    },
+  ])
   vi.mocked(requestPriyaReply).mockReturnValue(new Promise(() => {}))
   vi.mocked(onAuthStateChanged).mockImplementation((_auth, listener) => {
     notifySession = listener as typeof notifySession
@@ -159,7 +173,7 @@ it('offers a retry when the account cannot be loaded', async () => {
 it('returns from the chat to the profiles', async () => {
   open('/chat', {})
   fireEvent.click(await screen.findByRole('link', { name: 'Back to home' }))
-  expect(await screen.findAllByRole('article')).toHaveLength(2)
+  expect(await screen.findByRole('article', { name: 'Aanya, 27' })).toBeVisible()
 })
 
 it.each(['/', '/home', '/profile'])(
